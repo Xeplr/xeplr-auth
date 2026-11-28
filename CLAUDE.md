@@ -1,0 +1,49 @@
+# @xeplr/auth — map
+
+The auth service: users, sign-up/activation/invite, password + code sign-in + second step, JWT access
+tokens with Redis sessions, the access catalog (`apis`, `menus`, `uiPages`, `uiElements` + role mappings,
+licence modules, system scope, company/workspace roles) and `GET /verify`, which every other app's gate
+(`@xeplr/base-apis` `remoteAuth`) calls per request. Runs standalone (`xeplr-auth-server` → `boot()`) or
+in-process (`init()` + routers, or `attach()` for models). Used by BI, suite workflow, workflow-api/engine,
+monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
+
+## Where things are
+- `index.js` — `init()`, `start()` (createApp with `auth: false`, mounts `/auth/api` + `/auth/api/admin`), `boot()` (env-driven: redis probe → `sqlMigrator.up` with `migrationsFor('auth')` → email → `signInSteps.checkSettings()` → `start()` → `banner()`), `attach()` (unbound conn + `model()` + `internalTokenFor()`), `requiredEnv`
+- `lib/authRouter.js` → `createAuthRouter()` — public: register, resend-activation, activate, invite-preview/accept, login (+ `/login/code*`, `/login/second-step/*`), sign-in-options, forgot/reset-password, refresh, logout. Gated by `signedInAndAllowed` (= authMiddleware + accessGate): me, profile, avatar, change-password, phone OTP, two-factor, sse-ticket. `/verify` (authMiddleware only)
+- `lib/adminRouter.js` → `createAdminRouter()` — `authMiddleware` → `systemScopeGuard()` → `accessGate()` on all; users, roles, access-items, user-role, access-role, module-role/states, `master/*` CRUD, menu-items, `master/apis/scope`; `requireSuperAdmin()`, `refuseSystemRole()`
+- `lib/authMiddleware.js` (token → `req.user`, sliding refresh) + `lib/tokenDecision.js → decide()` (pure)
+- `lib/authHelper.js` — JWT sign/verify, bcrypt, ids; `lib/sessionService.js` — Redis sessions (create/rotate/slide/evict/destroy); `lib/redisPrefix.js` — `REDIS_PREFIX` required, shared default refused
+- `lib/accessService.js` — `getUserAccess()` (the access object, Redis-cached 5 min), `requestApiState()` (via `lib/apiMatch.js → matchApi()`), `userApiState()`, `tenantRoleIdsOf()`, `clearUserAccess()/clearAllAccess()`
+- `lib/accessMiddleware.js` — `accessGate()` (auth's own routes), `accessMiddleware()` (in-process apps), `requireRole()`
+- `lib/systemScope.js` — `isSuperAdmin()`, `systemScopeGuard()` (`apis.scope = 'system'`)
+- `lib/mtMembershipMiddleware.js` — `readTenants()` (`x-verify-tenant` JSON), `refusedTenant()`, `tenantsOfRequest()`; `lib/tenant.js` — `AUTH_TENANT_HEADER` → company a role is created in
+- `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building, `configureWorkflowResume()`
+- `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
+- `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only), `lib/seed.js`
+- `models/` — Objection models for every table; `migrations/0001…0015_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `_archived-js-migrations/`, `tests/` — old; not shipped / not run
+
+## Flow
+App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` → `refusedTenant()` (if `x-verify-tenant`) → `requestApiState(method, path)` → `matchApi()` over catalog names → `userApiState()` (licence → public → role mappings, incl. tenant roles) → 200 `{ user, access, state, tenant }` or 403 `DISABLED|HIDDEN|UNLICENSED|NOT_A_MEMBER`.
+
+## To change X, edit Y
+- New auth route → `lib/authRouter.js` / `lib/adminRouter.js` AND a NEW `migrations/00NN_*.sql` with its `apis` row, group and role mappings (idempotent `WHERE NOT EXISTS`) — same change; see `0012`/`0014` for the pattern
+- What `/me` / `/verify` return → `accessService.getUserAccess()`
+- How a request maps to a catalog row → `lib/apiMatch.js`
+- Token lifetime / sliding → `lib/tokenDecision.js`, `lib/sessionService.js`
+- Sign-in methods / 2FA → `lib/signInSteps.js`; emails + links → `lib/authService.js`
+- New required env → `requiredEnv` in `index.js` + README → Environment
+- Table change → NEW migration (never edit an applied one; `status` reports edited files)
+
+## Rules and traps
+- Fails OPEN: a request matching no catalog row, a row with `isPublic`, or a row with NO role mappings is `enabled` for everyone (`requestApiState()`, `apiStateFor()`). A missing row or mapping produces no error.
+- Workspace rule: every non-public API needs a group and a role besides Super Admin; Super Admin + CompanyAdmin get everything.
+- Migration ledger is keyed by filename across all `XEPLR_AUTH_MIGRATIONS` dirs — app files must have distinct names. `${VAR}` in SQL is substituted from env.
+- `REDIS_PREFIX` is required and must not be the shared `xeplr:`; `boot()` refuses to start without Redis.
+- Access is cached in Redis (5 min user, 10 min rules): after changing mappings call `clearUserAccess()`/`clearAllAccess()`.
+- `/auth/api/admin` role routes keep `requireSuperAdmin` as a second line even though `systemScopeGuard` covers them.
+- `AUTH_DB_NAME` falls back to `'auth'` in `init()`/`boot()`/`attach()` (it is in `requiredEnv`, so `checkEnv` catches it if spread).
+- `attach()` uses `bind: false`; don't bind auth models globally in a host app.
+
+## Test
+- `npm test` (`node --test test/*.test.js`). Most files need local Postgres (via `pg` defaults / `PG*` env — the current OS user on localhost works) and Redis on localhost:6379; each creates and drops its own database and skips when either is missing. `signInSteps`/`signUpFlow` run real SMTP/SMS listeners in-process. `tokenDecision`, `redisPrefix` need nothing. `tests/` is not run.
