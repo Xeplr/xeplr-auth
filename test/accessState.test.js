@@ -7,14 +7,20 @@ var express = require('express');
 var service = require('../lib/accessService');
 var { ACCESS_STATES, apiStateFor } = service;
 
-test('three states', function() {
-  assert.deepEqual(ACCESS_STATES, ['enabled', 'disabled', 'hidden', 'unlicensed']);
+test('the states, and the code each refused one answers with', function() {
+  assert.deepEqual(ACCESS_STATES, ['enabled', 'disabled', 'hidden', 'unlicensed', 'uncatalogued', 'unmapped']);
+  assert.deepEqual(service.REFUSAL_CODES, { disabled: 'DISABLED', hidden: 'HIDDEN', unlicensed: 'UNLICENSED', uncatalogued: 'NOT_IN_CATALOG', unmapped: 'NOT_MAPPED' });
 });
 
-test('open APIs are enabled; mapped ones are enabled for a holder, hidden otherwise', function() {
-  assert.equal(apiStateFor({ exists: false }, []), 'enabled');
+test('closed by default: only a public row is open; no row or no mapping is refused, Super Admin too', function() {
+  assert.equal(apiStateFor({ exists: false }, []), 'uncatalogued');
+  assert.equal(apiStateFor({ exists: false, isPublic: true }, ['sa']), 'uncatalogued', 'an old cached "not registered = open" rule opens nothing');
   assert.equal(apiStateFor({ exists: true, isPublic: true, roleIds: ['r1'] }, []), 'enabled');
-  assert.equal(apiStateFor({ exists: true, unmapped: true, roleIds: [] }, []), 'enabled');
+  assert.equal(apiStateFor({ exists: true, isPublic: true, unmapped: true, roleIds: [] }, []), 'enabled');
+  assert.equal(apiStateFor({ exists: true, unmapped: true, roleIds: [] }, ['sa']), 'unmapped');
+});
+
+test('mapped APIs are enabled for a holder, hidden otherwise', function() {
   assert.equal(apiStateFor({ exists: true, roleIds: ['r1'] }, ['r1']), 'enabled');
   assert.equal(apiStateFor({ exists: true, roleIds: ['r1'] }, ['r2']), 'hidden');
   assert.equal(apiStateFor({ exists: true, roleIds: ['r1'] }, undefined), 'hidden');
@@ -48,6 +54,12 @@ test('the middleware lets enabled through and refuses disabled and hidden with t
     state = 'hidden';
     r = await hit();
     assert.equal(r.status, 403); assert.equal(r.body.code, 'HIDDEN');
+    state = 'uncatalogued';
+    r = await hit();
+    assert.equal(r.status, 403); assert.equal(r.body.code, 'NOT_IN_CATALOG');
+    state = 'unmapped';
+    r = await hit();
+    assert.equal(r.status, 403); assert.equal(r.body.code, 'NOT_MAPPED');
     state = 'something-new';
     r = await hit();
     assert.equal(r.status, 403, 'an unknown state is refused, never let through');

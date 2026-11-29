@@ -38,6 +38,9 @@ before(async function() {
     { id: 'm2', userId: 'u1', level: 'l2', value: 'w1', isActive: true },
     { id: 'm3', userId: 'u1', level: 'l2', value: 'w-old', isActive: false }
   ]);
+  // The request asked about is in the catalog and open to everyone, so the
+  // answer turns on membership alone (a route with no row is refused).
+  await knex('apis').insert({ id: 'areports', name: 'GET /reports/:id', apiGroup: '', isPublic: true, isActive: true, mtId1: '*' });
 
   // The signed-in user, as authMiddleware would set it from a real token.
   require.cache[require.resolve('../lib/authMiddleware')] = {

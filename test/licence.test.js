@@ -93,7 +93,7 @@ test('a host licence leaves out other modules: not greyed, not usable', async fu
   assert.equal(await accessService.userApiState(USER, 'GET /reports'), 'enabled');
   assert.equal(await accessService.userApiState(USER, 'GET /xflow/flows'), 'unlicensed');
   assert.equal(await accessService.userApiState(USER, 'GET /xflow/catalog'), 'unlicensed', 'no role mapping does not open a sold module');
-  assert.equal(await accessService.userApiState(USER, 'GET /not-in-catalog'), 'enabled', 'not in the catalog: open, as before');
+  assert.equal(await accessService.userApiState(USER, 'GET /not-in-catalog'), 'uncatalogued', 'not in the catalog: refused');
 });
 
 test('the answer is the host\'s: a seat given reaches the user once the cache clears', async function(t) {

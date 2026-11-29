@@ -15,19 +15,20 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `lib/authHelper.js` — JWT sign/verify, bcrypt, ids; `lib/sessionService.js` — Redis sessions (create/rotate/slide/evict/destroy); `lib/redisPrefix.js` — `REDIS_PREFIX` required, shared default refused
 - `lib/accessService.js` — `getUserAccess()` (the access object, Redis-cached 5 min), `requestApiState()` (via `lib/apiMatch.js → matchApi()`), `userApiState()`, `tenantRoleIdsOf()`, `clearUserAccess()/clearAllAccess()`
 - `lib/accessMiddleware.js` — `accessGate()` (auth's own routes), `accessMiddleware()` (in-process apps), `requireRole()`
+- `lib/catalogCheck.js` — for apps' tests: `recordRoutes(express)`, `listRoutes(app)`, `buildCatalog({ connectionName, dirs })`, `loadCatalog(knex)`, `findGaps({ routes, catalog, publicPaths })`
 - `lib/systemScope.js` — `isSuperAdmin()`, `systemScopeGuard()` (`apis.scope = 'system'`)
 - `lib/mtMembershipMiddleware.js` — `readTenants()` (`x-verify-tenant` JSON), `refusedTenant()`, `tenantsOfRequest()`; `lib/tenant.js` — `AUTH_TENANT_HEADER` → company a role is created in
 - `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building, `configureWorkflowResume()`
 - `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
 - `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only), `lib/seed.js`
-- `models/` — Objection models for every table; `migrations/0001…0015_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `models/` — Objection models for every table; `migrations/0001…0016_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
-App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` → `refusedTenant()` (if `x-verify-tenant`) → `requestApiState(method, path)` → `matchApi()` over catalog names → `userApiState()` (licence → public → role mappings, incl. tenant roles) → 200 `{ user, access, state, tenant }` or 403 `DISABLED|HIDDEN|UNLICENSED|NOT_A_MEMBER`.
+App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` → `refusedTenant()` (if `x-verify-tenant`) → `requestApiState(method, path)` → `matchApi()` over catalog names → `userApiState()` (no row → licence → public → no mapping → role mappings, incl. tenant roles) → 200 `{ user, access, state, tenant }` or 403 `NOT_IN_CATALOG|NOT_MAPPED|DISABLED|HIDDEN|UNLICENSED|NOT_A_MEMBER` (`accessService.REFUSAL_CODES`, body from `accessMiddleware.refusal()`).
 
 ## To change X, edit Y
-- New auth route → `lib/authRouter.js` / `lib/adminRouter.js` AND a NEW `migrations/00NN_*.sql` with its `apis` row, group and role mappings (idempotent `WHERE NOT EXISTS`) — same change; see `0012`/`0014` for the pattern
+- New auth route → `lib/authRouter.js` / `lib/adminRouter.js` AND a NEW `migrations/00NN_*.sql` with its `apis` row, group and role mappings (idempotent `WHERE NOT EXISTS`) — same change; see `0012`/`0014`/`0016` for the pattern. Without it the route is refused to everyone, and `authRoutesAccess.test.js` fails
 - What `/me` / `/verify` return → `accessService.getUserAccess()`
 - How a request maps to a catalog row → `lib/apiMatch.js`
 - Token lifetime / sliding → `lib/tokenDecision.js`, `lib/sessionService.js`
@@ -36,7 +37,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - Table change → NEW migration (never edit an applied one; `status` reports edited files)
 
 ## Rules and traps
-- Fails OPEN: a request matching no catalog row, a row with `isPublic`, or a row with NO role mappings is `enabled` for everyone (`requestApiState()`, `apiStateFor()`). A missing row or mapping produces no error.
+- CLOSED BY DEFAULT (since 1.7): only an `isPublic` row is open. No matching row → `uncatalogued` (403 `NOT_IN_CATALOG`); a row with no role mapping → `unmapped` (403 `NOT_MAPPED`) — Super Admin too: he gets everything through mappings, there is no bypass. Every app keeps a test on `lib/catalogCheck.js` (`recordRoutes` → `listRoutes` → `buildCatalog` → `findGaps`) so a forgotten row fails the test, not production; auth's own is in `test/authRoutesAccess.test.js`.
 - Workspace rule: every non-public API needs a group and a role besides Super Admin; Super Admin + CompanyAdmin get everything.
 - Migration ledger is keyed by filename across all `XEPLR_AUTH_MIGRATIONS` dirs — app files must have distinct names. `${VAR}` in SQL is substituted from env.
 - `REDIS_PREFIX` is required and must not be the shared `xeplr:`; `boot()` refuses to start without Redis.

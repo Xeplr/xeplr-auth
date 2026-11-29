@@ -88,7 +88,8 @@ await auth.service.invite({ email, name, invitedBy, inviterName, appName })  // 
 | `mtMembershipMiddleware(options)` | 403 when a tenant header names a value the caller has no membership for |
 | `authService` | `register`, `activate`, `invite`, `previewInvite`, `acceptInvite`, `login`, `forgotPassword`, `resetPassword`, profile, phone OTP, `changePassword`, `configureActivation`, `configureEmail` |
 | `signInSteps` | [other ways in](#other-ways-in-a-code-and-the-second-step): `settings`, `checkSettings`, `signInOptions`, `requestSignInCode`, `verifySignInCode`, `afterFirstStep`, `sendSecondStepCode`, `verifySecondStep`, `twoFactorStatus`, `startAuthenticator`, `confirmAuthenticator`, `chooseMethod`, `resetTwoFactor(userId, adminId)`, `cleanPhone`, `findByVerifiedPhone` |
-| `accessService` | `getUserAccess`, `userApiState`, `userHasApiAccess`, `apiStateFor`, `ACCESS_STATES`, `getApiRule`, `getPublicItems`, `clearUserAccess`, `clearAccessRules`, `clearAllAccess` |
+| `catalogCheck` | `recordRoutes`, `listRoutes`, `buildCatalog`, `loadCatalog`, `findGaps` — [is every route in the catalog?](#is-every-route-in-the-catalog) |
+| `accessService` | `getUserAccess`, `userApiState`, `userHasApiAccess`, `apiStateFor`, `ACCESS_STATES`, `REFUSAL_CODES`, `getApiRule`, `getPublicItems`, `clearUserAccess`, `clearAccessRules`, `clearAllAccess` |
 | `sessionService` | `createSession`, `getSession`, `validateAccessToken`, `slideAccessToken`, `rotateSession`, `destroySession`, `destroyAllUserSessions` |
 | `ticketService` | `issueTicket`, `consumeTicket` — single-use 30-second tickets for SSE / WebSocket |
 | `authHelper` | `configure`, `hashPassword`, `comparePassword`, `generateAccessToken`, `verifyToken`, `decodeVerified`, `generateId`, … |
@@ -154,7 +155,7 @@ Every key auth writes to Redis — sessions, the access-token whitelist, SSE tic
 Most of those keys contain a token or a user id and never collide. The access cache does not: `access:public` (the menus and pages everyone may see) and `access:api:<name>` (whether an API is open, and to which roles) are named by content. One app fills them from its database and the other serves them as its own:
 
 - the drawer shows another product's menus and drops its own;
-- an API the other app never registered is cached as open to everyone, so a guarded route answers any signed-in caller for up to ten minutes — no error, no log line.
+- an API the other app registered differently is cached with the other app's roles, so a route answers the wrong callers — or refuses the right ones — for up to ten minutes, with no error and no log line.
 
 So `init()` and `boot()` (and therefore `start()` and `xeplr-auth-server`) **refuse to start**, naming the variable, when `REDIS_PREFIX` is unset, blank, or exactly `xeplr:`. `xeplr:` is refused even when written out, because it is exactly what an env file copied from another project carries.
 
@@ -256,6 +257,7 @@ Auth's own migrations:
 | `0012_default_role_access` | auth's own routes mapped to its default roles: `account:*` to every role, `users:*` `access:*` `settings:*` to Admin, system APIs to nobody but Super Admin |
 | `0013_mapping_state` | `state` (`enabled` / `disabled`) on the four role-mapping tables, default `enabled`; the `module-states` and `module-state` rows, mapped to Super Admin and Admin |
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
+| `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which used to mean open and now means refused |
 
 ## The first account
 
@@ -543,18 +545,20 @@ app.use('/api', auth.accessMiddleware())       // API name = req.baseUrl + req.p
 
 | the API is | result |
 |---|---|
-| not in `apis` | open |
 | `isPublic` | open |
-| in `apis` with no roles mapped | open |
+| not in `apis` | **refused**, `403 { code: 'NOT_IN_CATALOG' }` |
+| in `apis` with no roles mapped | **refused**, `403 { code: 'NOT_MAPPED' }` |
 | mapped to roles | Bearer token required (signature and expiry — not the Redis session), then the user's [access state](#access-states) |
 
-Pass `apiNameResolver(req)` to name APIs differently. Because unregistered means open, register every route that must be guarded.
+Pass `apiNameResolver(req)` to name APIs differently.
+
+**Closed by default (1.7).** Only an `isPublic` row is open. A route with no `apis` row, or a row with no role mapped, is refused to everyone — **Super Admin included**: he gets everything through mappings (migrations map him to every row), never through a bypass. Before 1.7 both were *open*, so a route shipped without its migration row worked for every signed-in user and nobody could tell. Register every route — with its group and roles — in the same change that adds it, and keep a test that proves it: see [Is every route in the catalog?](#is-every-route-in-the-catalog).
 
 **`requireRole('Admin', 'Super Admin')`** checks the role names in the token, with no database lookup.
 
 ### Access states
 
-The gate answers one of four states, not true/false. Only `enabled` goes through:
+The gate answers one of these states, not true/false. Only `enabled` goes through:
 
 | state | means | `accessMiddleware` |
 |---|---|---|
@@ -562,6 +566,8 @@ The gate answers one of four states, not true/false. Only `enabled` goes through
 | `disabled` | shown, greyed out, not usable | `403 { code: 'DISABLED' }` |
 | `hidden` | not shown | `403 { code: 'HIDDEN' }` |
 | `unlicensed` | not shown: the API's module is not in the user's licence | `403 { code: 'UNLICENSED' }` |
+| `uncatalogued` | refused: the request matches no `apis` row | `403 { code: 'NOT_IN_CATALOG' }` |
+| `unmapped` | refused: the row has no role mapping at all | `403 { code: 'NOT_MAPPED' }` |
 
 Anything else is refused as well: a state the gate does not know never lets a request through.
 
@@ -604,13 +610,30 @@ x-verify-tenant: {"l1":"<company>","l2":"<workspace>"}     ← when the request 
 
 | answer | when |
 |---|---|
-| `200 { user, access, state: 'enabled', api, tenant? }` | token good, API allowed (and, with `x-verify-tenant`, a member of each: `tenant: 'checked'`). `api` is the catalog row it matched, or `null` (not registered, so open) |
+| `200 { user, access, state: 'enabled', api, tenant? }` | token good, API allowed (and, with `x-verify-tenant`, a member of each: `tenant: 'checked'`). `api` is the catalog row it matched |
 | `403 { code: 'DISABLED' }` · `403 { code: 'HIDDEN' }` | token good, API not allowed |
+| `403 { code: 'NOT_IN_CATALOG', api: null }` | token good, but no `apis` row matches the request: refused (closed by default) |
+| `403 { code: 'NOT_MAPPED', api }` | token good, the row exists but no role is mapped to it: refused |
 | `403 { code: 'UNLICENSED' }` | token good, but the API belongs to a module the user's licence does not include |
 | `401` | bad or expired token (the same tolerance and `X-New-Token` sliding as every route) |
 | `400 { code: 'NO_REQUEST' }` | no method or path named: nothing to check, so refused |
 | `403 { code: 'NOT_A_MEMBER' }` | token good, but no membership for a company or workspace in `x-verify-tenant` |
 | `400 { code: 'BAD_TENANT' }` | `x-verify-tenant` is not `{ "l1": "<id>", … }` of known levels: refused, never read past |
+
+### Is every route in the catalog?
+
+`catalogCheck` lets an app's own test prove it, from the **real routers** and the **real migrations** — never a hand-kept list:
+
+```js
+var check = require('@xeplr/auth').catalogCheck;
+check.recordRoutes(require('express'));            // BEFORE any router is built
+var routes = check.listRoutes(buildApp()).routes;  // [{ method, path }] — express 4 and 5
+var catalog = await check.buildCatalog({ connectionName: 'auth', dirs: [ /* XEPLR_AUTH_MIGRATIONS dirs */ ] });
+var gaps = check.findGaps({ routes, catalog, publicPaths: ['/public/'] });
+// { notInCatalog, unmapped, superAdminOnly, noGroup } — all four must be empty
+```
+
+`buildCatalog` applies this package's migrations and then `dirs` to a throwaway database on that (already resolved) connection, reads the catalog and drops it. `loadCatalog(knex)` reads an existing auth database instead. `findGaps` skips `publicPaths` (the gate never asks about them) and `isPublic` rows; `superAdminOnly` leaves out system-scope rows, which are Super Admin's alone by design. `listRoutes(app, { mapPath })` takes a `mapPath` for a router that rewrites `req.url`. A router built before `recordRoutes()` is listed under `unknown` rather than skipped. This package's own routes are checked the same way (`test/authRoutesAccess.test.js`).
 
 **Which row a request is.** A catalog name is `METHOD path` or a bare path (every method), and a path may hold `:params`: `GET /widget-templates/:id` covers `GET /widget-templates/abc`. When several rows fit, more literal segments win, then a row with a method over one without (`lib/apiMatch.js`). The catalog names are cached under `access:api:catalog`, cleared with the other rules.
 
@@ -735,6 +758,8 @@ npm test          # node --test test/*.test.js
 `test/verifyTenant.test.js` checks the membership answer on real memberships (local PostgreSQL and Redis; skipped without either): a member of company and workspace passes and is told `tenant: 'checked'`; another company, another workspace and a switched-off membership are `403 NOT_A_MEMBER`; Super Admin passes; a request naming none is not checked and does not claim to be; an unreadable `x-verify-tenant` is `400 BAD_TENANT`.
 
 `test/internalToken.test.js` (local Redis): a token the server made is served as its user, for its whole life; one nobody made is refused; it ends when its time is up; 30 seconds unless asked, never more than 5 minutes; a sign-in token is checked as before.
+
+`test/authRoutesAccess.test.js` (local PostgreSQL) also checks the closed gate through the real `/verify`: a path with no row is `403 NOT_IN_CATALOG` for a Viewer and for Super Admin; a row with no role is `NOT_MAPPED`; a mapped row is allowed to its role and `HIDDEN` to another; an `isPublic` row is open — and that every route of the real `/auth/api` and `/auth/api/admin` routers has a row with a role (`catalogCheck`).
 
 `test/menuItems.test.js` needs a local PostgreSQL (the usual `PG*` variables): it creates and drops a throwaway database, and is skipped when none is reachable. The token-decision and `REDIS_PREFIX` tests need nothing.
 
