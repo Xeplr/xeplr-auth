@@ -23,13 +23,25 @@ test('a request matches its catalog row: method, bare path, :params, most exact 
   assert.equal(matchApi(undefined, 'GET', '/logs'), null);
 });
 
+test('paths match the way Express routes them: any letter case, trailing slash optional, // as /', function() {
+  var names = ['POST /reports/save', 'GET /widget-templates/:id', 'GET /factory/files/*'];
+  assert.equal(matchApi(names, 'POST', '/Reports/Save'), 'POST /reports/save');
+  assert.equal(matchApi(names, 'POST', '/REPORTS/SAVE/'), 'POST /reports/save');
+  assert.equal(matchApi(names, 'POST', '/reports//save'), 'POST /reports/save');
+  assert.equal(matchApi(names, 'GET', '/Widget-Templates/AbC/'), 'GET /widget-templates/:id', 'param values untouched, literals any case');
+  assert.equal(matchApi(names, 'GET', '/FACTORY/files/A/b.png'), 'GET /factory/files/*');
+  assert.equal(matchApi(['POST /Reports/Save'], 'POST', '/reports/save'), 'POST /Reports/Save', 'a row written in capitals matches too');
+  assert.equal(matchApi(names, 'POST', '/reports/saved'), null, 'still whole segments');
+});
+
 test('a last segment * covers the rest of the path, at any depth, and loses to a fixed-length row', function() {
   var names = ['GET /factory/files/*', 'GET /factory/files/:key', 'POST /factory/files/:key/:field', '/*'];
   assert.equal(matchApi(names, 'GET', '/factory/files/a/b/c.png'), 'GET /factory/files/*');
   assert.equal(matchApi(names, 'GET', '/factory/files/one'), 'GET /factory/files/:key', 'a fixed length beats *');
   assert.equal(matchApi(names, 'POST', '/factory/files/k/f'), 'POST /factory/files/:key/:field');
   assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files'), null, '* needs at least one segment');
-  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files//x'), null, 'no empty segments');
+  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files//x'), 'GET /factory/files/*', '// is one slash, as Express serves it');
+  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files//'), null, 'still needs a segment');
   assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/other/x'), null);
   assert.equal(matchApi(names, 'DELETE', '/anything/at/all'), '/*', 'a bare /* covers every path and method');
 });

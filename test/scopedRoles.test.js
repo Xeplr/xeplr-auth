@@ -127,6 +127,20 @@ test('a workspace role counts in that workspace; the company role in all of its 
   assert.equal((await verify('GET', '/imports/targets', { l1: 'own', l2: 'w2' })).status, 200, 'still the company admin in w2');
 });
 
+test('letter case, a trailing slash or a doubled slash is the same API: refused where the plain path is', async function(t) {
+  if (skip) return t.skip(skip);
+  // Express serves all of these from the POST /reports/save handler; each
+  // must be the catalog row too, or it matches nothing and is let through.
+  var variants = ['/reports/save', '/Reports/Save', '/REPORTS/SAVE/', '/reports/save/', '/reports//save'];
+  for (var p of variants) {
+    var w2 = await verify('POST', p, { l1: 'own', l2: 'w2' });
+    assert.equal(w2.status, 403, p + ' must be refused like /reports/save');
+    assert.equal(w2.body.code, 'HIDDEN', p);
+    assert.equal(w2.body.api, 'POST /reports/save', p + ' is that row');
+    assert.equal((await verify('POST', p, { l1: 'own', l2: 'w1' })).status, 200, p + ' allowed where /reports/save is');
+  }
+});
+
 test('/me answers as the user is in the company they name', async function(t) {
   if (skip) return t.skip(skip);
   var plain = await me();

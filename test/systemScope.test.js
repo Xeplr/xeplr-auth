@@ -94,6 +94,9 @@ test('a name is a path (every method) or "METHOD path" (that method only)', func
   assert.equal(isSystemRequest(names, 'GET', '/api/licences'), true);
   assert.equal(isSystemRequest(names, 'DELETE', '/api/licences/'), true, 'a trailing slash is the same path');
   assert.equal(isSystemRequest(names, 'GET', '/api/licences/x'), false, 'a longer path is not the same API');
+  assert.equal(isSystemRequest(names, 'GET', '/API/Licences/'), true, 'letter case does not matter, as in Express');
+  assert.equal(isSystemRequest(names, 'post', '/Auth/Api/Admin/Master/ROLES'), true);
+  assert.equal(isSystemRequest(['post /Api/X'], 'POST', '/api/x'), true, 'nor in the row');
 });
 
 test('0010 marks Super Admin and the role routes as system, and re-running changes nothing', async function(t) {
@@ -179,6 +182,11 @@ test("a product's system API is a catalog row, with no library change", async fu
   var refused = await call('GET', '/api/licences', null, CA);
   assert.equal(refused.status, 403);
   assert.equal(refused.body.code, 'SYSTEM_SCOPE');
+  for (var p of ['/API/Licences', '/api/licences/', '/Api/LICENCES/']) {
+    var r = await call('GET', p, null, CA);
+    assert.equal(r.status, 403, p + ' reaches the same handler, so it is refused the same way');
+    assert.equal(r.body.code, 'SYSTEM_SCOPE', p);
+  }
   assert.equal((await call('GET', '/api/licences', null, SA)).status, 200);
   assert.equal((await call('GET', '/api/reports', null, CA)).status, 200, 'other routes are untouched');
 });
