@@ -30,7 +30,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 ## To change X, edit Y
 - New auth route → `lib/authRouter.js` / `lib/adminRouter.js` AND a NEW `migrations/00NN_*.sql` with its `apis` row, group and role mappings (idempotent `WHERE NOT EXISTS`) — same change; see `0012`/`0014` for the pattern
 - What `/me` / `/verify` return → `accessService.getUserAccess()`
-- How a request maps to a catalog row → `lib/apiMatch.js`
+- How a request maps to a catalog row → `lib/apiMatch.js` (`:params`; a last `*` = the rest of the path, any depth)
 - Token lifetime / sliding → `lib/tokenDecision.js`, `lib/sessionService.js`
 - Sign-in methods / 2FA → `lib/signInSteps.js`; emails + links → `lib/authService.js`
 - New required env → `requiredEnv` in `index.js` + README → Environment

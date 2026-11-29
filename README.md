@@ -631,7 +631,7 @@ var gaps = check.findGaps({ routes, catalog, publicPaths: ['/public/'] });
 
 **Planned for 2.0:** the gate refuses a route with no row (`NOT_IN_CATALOG`) or no role (`NOT_MAPPED`). It ships as a major version, once every app's test passes.
 
-**Which row a request is.** A catalog name is `METHOD path` or a bare path (every method), and a path may hold `:params`: `GET /widget-templates/:id` covers `GET /widget-templates/abc`. When several rows fit, more literal segments win, then a row with a method over one without (`lib/apiMatch.js`). The catalog names are cached under `access:api:catalog`, cleared with the other rules.
+**Which row a request is.** A catalog name is `METHOD path` or a bare path (every method), and a path may hold `:params`: `GET /widget-templates/:id` covers `GET /widget-templates/abc`. A last segment `*` covers one or more segments of any depth, for a route written as a pattern: `GET /factory/files/*` covers `GET /factory/files/a/b/c.png`. When several rows fit, more literal segments win, then a fixed length over `*`, then a row with a method over one without (`lib/apiMatch.js`). In a `catalogCheck` test, give such a route its row's name with `listRoutes(app, { mapPath })`. The catalog names are cached under `access:api:catalog`, cleared with the other rules.
 
 **Auth's own routes are checked the same way**, in-process: every signed-in route in `/auth/api` and every route in `/auth/api/admin` passes `accessGate()` (exported from `lib/accessMiddleware`) after the token check. Login, register, refresh and the other signed-out routes carry neither.
 
