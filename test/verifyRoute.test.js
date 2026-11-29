@@ -23,6 +23,17 @@ test('a request matches its catalog row: method, bare path, :params, most exact 
   assert.equal(matchApi(undefined, 'GET', '/logs'), null);
 });
 
+test('a last segment * covers the rest of the path, at any depth, and loses to a fixed-length row', function() {
+  var names = ['GET /factory/files/*', 'GET /factory/files/:key', 'POST /factory/files/:key/:field', '/*'];
+  assert.equal(matchApi(names, 'GET', '/factory/files/a/b/c.png'), 'GET /factory/files/*');
+  assert.equal(matchApi(names, 'GET', '/factory/files/one'), 'GET /factory/files/:key', 'a fixed length beats *');
+  assert.equal(matchApi(names, 'POST', '/factory/files/k/f'), 'POST /factory/files/:key/:field');
+  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files'), null, '* needs at least one segment');
+  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/files//x'), null, 'no empty segments');
+  assert.equal(matchApi(['GET /factory/files/*'], 'GET', '/factory/other/x'), null);
+  assert.equal(matchApi(names, 'DELETE', '/anything/at/all'), '/*', 'a bare /* covers every path and method');
+});
+
 test('the route answers enabled with the user, and refuses disabled, hidden and a missing request', async function() {
   var state = 'enabled';
   var asked = null;
