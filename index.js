@@ -487,6 +487,9 @@ module.exports = {
   // signInOptions(), resetTwoFactor(userId, adminId), cleanPhone() …
   signInSteps,
   accessService,
+  // Is every route in the catalog? For an app's own test (lib/catalogCheck.js):
+  // recordRoutes(express), listRoutes(app), buildCatalog(), findGaps().
+  catalogCheck: require('./lib/catalogCheck'),
   sessionService,
   ticketService,
   hooks,

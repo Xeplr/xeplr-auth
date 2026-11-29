@@ -88,6 +88,7 @@ await auth.service.invite({ email, name, invitedBy, inviterName, appName })  // 
 | `mtMembershipMiddleware(options)` | 403 when a tenant header names a value the caller has no membership for |
 | `authService` | `register`, `activate`, `invite`, `previewInvite`, `acceptInvite`, `login`, `forgotPassword`, `resetPassword`, profile, phone OTP, `changePassword`, `configureActivation`, `configureEmail` |
 | `signInSteps` | [other ways in](#other-ways-in-a-code-and-the-second-step): `settings`, `checkSettings`, `signInOptions`, `requestSignInCode`, `verifySignInCode`, `afterFirstStep`, `sendSecondStepCode`, `verifySecondStep`, `twoFactorStatus`, `startAuthenticator`, `confirmAuthenticator`, `chooseMethod`, `resetTwoFactor(userId, adminId)`, `cleanPhone`, `findByVerifiedPhone` |
+| `catalogCheck` | `recordRoutes`, `listRoutes`, `buildCatalog`, `loadCatalog`, `findGaps` — [is every route in the catalog?](#is-every-route-in-the-catalog) |
 | `accessService` | `getUserAccess`, `userApiState`, `userHasApiAccess`, `apiStateFor`, `ACCESS_STATES`, `getApiRule`, `getPublicItems`, `clearUserAccess`, `clearAccessRules`, `clearAllAccess` |
 | `sessionService` | `createSession`, `getSession`, `validateAccessToken`, `slideAccessToken`, `rotateSession`, `destroySession`, `destroyAllUserSessions` |
 | `ticketService` | `issueTicket`, `consumeTicket` — single-use 30-second tickets for SSE / WebSocket |
@@ -256,6 +257,7 @@ Auth's own migrations:
 | `0012_default_role_access` | auth's own routes mapped to its default roles: `account:*` to every role, `users:*` `access:*` `settings:*` to Admin, system APIs to nobody but Super Admin |
 | `0013_mapping_state` | `state` (`enabled` / `disabled`) on the four role-mapping tables, default `enabled`; the `module-states` and `module-state` rows, mapped to Super Admin and Admin |
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
+| `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
 
@@ -611,6 +613,23 @@ x-verify-tenant: {"l1":"<company>","l2":"<workspace>"}     ← when the request 
 | `400 { code: 'NO_REQUEST' }` | no method or path named: nothing to check, so refused |
 | `403 { code: 'NOT_A_MEMBER' }` | token good, but no membership for a company or workspace in `x-verify-tenant` |
 | `400 { code: 'BAD_TENANT' }` | `x-verify-tenant` is not `{ "l1": "<id>", … }` of known levels: refused, never read past |
+
+### Is every route in the catalog?
+
+A route with no `apis` row is **open to anyone signed in**, and nothing reports it. So every app keeps a test that proves its catalog is complete, from the **real routers** and the **real migrations** — never a hand-kept list:
+
+```js
+var check = require('@xeplr/auth').catalogCheck;
+check.recordRoutes(require('express'));            // BEFORE any router is built
+var routes = check.listRoutes(buildApp()).routes;  // [{ method, path }] — express 4 and 5
+var catalog = await check.buildCatalog({ connectionName: 'auth', dirs: [ /* XEPLR_AUTH_MIGRATIONS dirs */ ] });
+var gaps = check.findGaps({ routes, catalog, publicPaths: ['/public/'] });
+// { notInCatalog, unmapped, superAdminOnly, noGroup } — all four must be empty
+```
+
+`buildCatalog` applies this package's migrations and then `dirs` to a throwaway database on that (already resolved) connection, reads the catalog and drops it. `loadCatalog(knex)` reads an existing auth database instead. `findGaps` skips `publicPaths` (the gate never asks about them) and `isPublic` rows; `superAdminOnly` leaves out system-scope rows, which are Super Admin's alone by design. `listRoutes(app, { mapPath })` takes a `mapPath` for a router that rewrites `req.url`. A router built before `recordRoutes()` is listed under `unknown` rather than skipped.
+
+**Planned for 2.0:** the gate refuses a route with no row (`NOT_IN_CATALOG`) or no role (`NOT_MAPPED`). It ships as a major version, once every app's test passes.
 
 **Which row a request is.** A catalog name is `METHOD path` or a bare path (every method), and a path may hold `:params`: `GET /widget-templates/:id` covers `GET /widget-templates/abc`. When several rows fit, more literal segments win, then a row with a method over one without (`lib/apiMatch.js`). The catalog names are cached under `access:api:catalog`, cleared with the other rules.
 

@@ -15,12 +15,13 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `lib/authHelper.js` — JWT sign/verify, bcrypt, ids; `lib/sessionService.js` — Redis sessions (create/rotate/slide/evict/destroy); `lib/redisPrefix.js` — `REDIS_PREFIX` required, shared default refused
 - `lib/accessService.js` — `getUserAccess()` (the access object, Redis-cached 5 min), `requestApiState()` (via `lib/apiMatch.js → matchApi()`), `userApiState()`, `tenantRoleIdsOf()`, `clearUserAccess()/clearAllAccess()`
 - `lib/accessMiddleware.js` — `accessGate()` (auth's own routes), `accessMiddleware()` (in-process apps), `requireRole()`
+- `lib/catalogCheck.js` — for apps' tests: `recordRoutes(express)`, `listRoutes(app)`, `buildCatalog({ connectionName, dirs })`, `loadCatalog(knex)`, `findGaps({ routes, catalog, publicPaths })`
 - `lib/systemScope.js` — `isSuperAdmin()`, `systemScopeGuard()` (`apis.scope = 'system'`)
 - `lib/mtMembershipMiddleware.js` — `readTenants()` (`x-verify-tenant` JSON), `refusedTenant()`, `tenantsOfRequest()`; `lib/tenant.js` — `AUTH_TENANT_HEADER` → company a role is created in
 - `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building, `configureWorkflowResume()`
 - `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
 - `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only), `lib/seed.js`
-- `models/` — Objection models for every table; `migrations/0001…0015_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `models/` — Objection models for every table; `migrations/0001…0016_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
@@ -36,7 +37,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - Table change → NEW migration (never edit an applied one; `status` reports edited files)
 
 ## Rules and traps
-- Fails OPEN: a request matching no catalog row, a row with `isPublic`, or a row with NO role mappings is `enabled` for everyone (`requestApiState()`, `apiStateFor()`). A missing row or mapping produces no error.
+- Fails OPEN: a request matching no catalog row, a row with `isPublic`, or a row with NO role mappings is `enabled` for everyone (`requestApiState()`, `apiStateFor()`). A missing row or mapping produces no error — so every app keeps a test on `lib/catalogCheck.js` (`recordRoutes` → `listRoutes` → `buildCatalog` → `findGaps`) that fails on a route with no row, no group or no role besides Super Admin. Refusing such routes is planned for 2.0, once every app's catalog is complete.
 - Workspace rule: every non-public API needs a group and a role besides Super Admin; Super Admin + CompanyAdmin get everything.
 - Migration ledger is keyed by filename across all `XEPLR_AUTH_MIGRATIONS` dirs — app files must have distinct names. `${VAR}` in SQL is substituted from env.
 - `REDIS_PREFIX` is required and must not be the shared `xeplr:`; `boot()` refuses to start without Redis.
