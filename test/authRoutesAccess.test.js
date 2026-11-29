@@ -53,6 +53,8 @@ async function call(user, method, url, body) {
 }
 
 var viewer, adminUser;
+var catalogCheck = require('../lib/catalogCheck');
+catalogCheck.recordRoutes(express);   // before the routers below are built
 
 before(async function() {
   admin = knexLib({ client: 'pg', connection: { database: 'postgres' } });
@@ -63,7 +65,7 @@ before(async function() {
   for (var f of ['0001_extensions.sql', '0002_users.sql', '0003_catalog_tables.sql', '0004_role_mappings.sql',
                  '0005_user_tenants_mapping.sql', '0006_seed_catalog.sql', '0007_license_module.sql',
                  '0009_menu_labels.sql', '0010_system_scope.sql', '0011_verify_api.sql', '0012_default_role_access.sql', '0013_mapping_state.sql',
-                 '0014_activation_routes.sql', '0015_otp_two_factor.sql']) {
+                 '0014_activation_routes.sql', '0015_otp_two_factor.sql', '0016_catalog_complete.sql']) {
     await migrate(f);
   }
   BaseModel.knex(knex);
@@ -84,6 +86,19 @@ after(async function() {
   if (knex) await knex.destroy();
   if (admin && !skip) await admin.raw('DROP DATABASE IF EXISTS ??', [DB]);
   if (admin) await admin.destroy();
+});
+
+test('every auth route is in the catalog, with a role (the real routers, the real migrations)', async function(t) {
+  if (skip) return t.skip(skip);
+  var app = express();
+  app.use('/auth/api', require('../lib/authRouter')());
+  app.use('/auth/api/admin', require('../lib/adminRouter')());
+  var listed = catalogCheck.listRoutes(app);
+  assert.deepEqual(listed.unknown, []);
+  assert.ok(listed.routes.length > 40, 'found the routes (' + listed.routes.length + ')');
+  var gaps = catalogCheck.findGaps({ routes: listed.routes, catalog: await catalogCheck.loadCatalog(knex) });
+  assert.deepEqual(gaps, { notInCatalog: [], unmapped: [], superAdminOnly: [], noGroup: [] },
+    'add the missing rows in a NEW migrations/00NN_*.sql (see 0016_catalog_complete.sql)');
 });
 
 test('every role reaches its own account routes', async function(t) {
