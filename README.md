@@ -628,7 +628,7 @@ await fetch(authUrl + '/auth/api/catalog/register', { method: 'POST',
   body: JSON.stringify({
     source: '@xeplr/jobs',
     groups: ['jobs:view', 'jobs:run'],
-    routes: [{ method: 'GET', path: '/jobs/runs/:id', group: 'jobs:view' },
+    routes: [{ method: 'GET', path: '/jobs/runs/:id', group: 'jobs:view', label: 'Get job occurrence' },
              { method: 'POST', path: '/jobs/trigger', group: 'jobs:run' },
              { method: 'GET', path: '/jobs/health', public: true }],
     menus:  [{ name: 'Jobs', group: 'jobs:view' }]
@@ -639,7 +639,8 @@ await fetch(authUrl + '/auth/api/catalog/register', { method: 'POST',
 - **Only a catalog token gets in.** It acts as no user, so the ordinary token check refuses it everywhere else, and no sign-in token (not even Super Admin's) is taken here.
 - **Checked whole.** Every route names a group from `groups` unless it is `public`; a group is `module:action`; a method is GET, POST, PUT, PATCH or DELETE. One mistake refuses the whole catalog and nothing is written.
 - **Insert only.** A route row is named `METHOD /path` (trailing slash dropped). A row or menu whose name exists is left as it is: from then on its group, public flag and role mappings are the admin's. Nothing is deleted.
-- **A new row goes to the roles that already hold its group, plus Super Admin.** A role mapped to any other row of the same group (the app's own `migrations-auth/`, or the Access Matrix) gets the new row too, with the same state and company — so a package registered into an app that already grants its groups (by label rows, say) keeps working for those roles. A group's system scope carries over. A group nobody holds yet is Super Admin's only, until the app grants it. Public rows are mapped to no one.
+- **A route may name the label row that guards it today:** `{ method, path, group, label: 'Take task' }`. Its new row gets exactly that row's roles (state and company kept, plus Super Admin, and its system scope). Within one group an app may grant routes unevenly — a Viewer takes inbox tasks but does not start runs — and the label keeps that. A label no row has falls back to the group.
+- **Otherwise a new row goes to the roles that already hold its group, plus Super Admin.** A role mapped to any other row of the same group (the app's own `migrations-auth/`, or the Access Matrix) gets the new row too, with the same state and company — so a package registered into an app that already grants its groups (by label rows, say) keeps working for those roles. A group's system scope carries over. A group nobody holds yet is Super Admin's only, until the app grants it. Public rows are mapped to no one.
 - **Processes starting together** take turns (`pg_advisory_xact_lock`), so each row is written once. The access cache is cleared when anything was added.
 
 ### Is every route in the catalog?
