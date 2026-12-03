@@ -137,7 +137,7 @@ test('a wrong catalog is refused whole, naming what is wrong', needsBoth(async f
   assert.equal((await rows('apis', '% /jobs/%')).length, 0, 'not even the good routes');
 }));
 
-test('missing rows are added, mapped to Super Admin only; public rows to no one', needsBoth(async function() {
+test('missing rows of a group nobody holds are added, mapped to Super Admin only; public rows to no one', needsBoth(async function() {
   var r = await send(JOBS, await createCatalogToken('test-app'));
   assert.equal(r.status, 200);
   assert.deepEqual(r.body, { source: '@xeplr/jobs',
@@ -190,4 +190,32 @@ test('processes starting together write each row once', needsBoth(async function
   assert.ok(counts.every(function(c) { return Number(c.n) === 1; }), 'no name twice');
   var maps = await knex('apisRolesMapping as m').join('apis as a', 'a.id', 'm.apiId').where('a.name', 'like', 'GET /workflow/item%').count('* as n').first();
   assert.equal(Number(maps.n), 40, 'one Super Admin mapping each');
+}));
+
+test('a new row goes to the roles that already hold its group: state and company kept, plus Super Admin', needsBoth(async function() {
+  // The app granted "List reports" (group reports:view) to Viewer in company c1
+  // (disabled) and to Viewer everywhere (enabled) — the way label rows are granted today.
+  await knex('roles').insert({ id: 'rcr', name: 'Creator', isActive: true });
+  await knex('apis').insert({ id: 'alabel', name: 'List reports', apiGroup: 'reports:view', isActive: true, mtId1: '*' });
+  await knex('apisRolesMapping').insert([
+    { id: 'g1', roleId: 'rvw', apiId: 'alabel', isActive: true, mtId1: '*', state: 'enabled' },
+    { id: 'g2', roleId: 'rcr', apiId: 'alabel', isActive: true, mtId1: 'c1', state: 'disabled' },
+    { id: 'g3', roleId: 'rcr', apiId: 'alabel', isActive: false, mtId1: 'c2', state: 'enabled' }
+  ]);
+  var r = await send({ source: 'reports', groups: ['reports:view'],
+    routes: [{ method: 'GET', path: '/reports/:id', group: 'reports:view' }] }, await createCatalogToken('test-app'));
+  assert.equal(r.status, 200);
+  var got = await knex('apisRolesMapping as m').join('apis as a', 'a.id', 'm.apiId').where('a.name', 'GET /reports/:id')
+    .orderBy(['m.roleId', 'm.mtId1']).select('m.roleId', 'm.mtId1', 'm.state');
+  assert.deepEqual(got.map(function(m) { return m.roleId + '@' + m.mtId1 + ':' + m.state; }),
+    ['rcr@c1:disabled', 'rsa@*:enabled', 'rvw@*:enabled'], 'an inactive grant is not copied');
+  await accessService.clearAllAccess();
+  assert.equal((await accessService.requestApiState(VIEWER_USER, 'GET', '/reports/9')).state, 'enabled', 'the Viewer keeps working');
+}));
+
+test('a group that is Super Admin only by design (system scope) keeps its new rows that way', needsBoth(async function() {
+  await knex('apis').insert({ id: 'asys', name: 'Edit roles', apiGroup: 'roles:edit', scope: 'system', isActive: true, mtId1: '*' });
+  await send({ source: 'roles', groups: ['roles:edit'], routes: [{ method: 'POST', path: '/roles/save', group: 'roles:edit' }] },
+    await createCatalogToken('test-app'));
+  assert.equal((await knex('apis').where({ name: 'POST /roles/save' }).first('scope')).scope, 'system');
 }));

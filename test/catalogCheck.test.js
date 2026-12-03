@@ -75,3 +75,16 @@ test('buildCatalog: this package\'s migrations, then the app\'s, in a database t
     await probe.destroy();
   }
 });
+
+test('listRoutes reads an Express 4 app too (whose app.router getter throws)', function() {
+  var express4 = require('express4');
+  var check = require('../lib/catalogCheck');
+  check.recordRoutes(express4);
+  var app = express4();
+  var r = express4.Router();
+  r.get('/runs/:id', function() {});
+  app.use('/jobs', r);
+  app.post('/save', function() {});
+  var listed = check.listRoutes(app).routes.map(function(x) { return x.method.toUpperCase() + ' ' + x.path; }).sort();
+  assert.deepEqual(listed, ['GET /jobs/runs/:id', 'POST /save']);
+});
