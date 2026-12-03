@@ -251,3 +251,11 @@ test('a label is checked: empty or too long is refused', function() {
   assert.throws(function() { checkCatalog({ source: 's', groups: ['a:b'], routes: [{ method: 'GET', path: '/x', group: 'a:b', label: '  ' }] }); }, /label that is empty/);
   assert.equal(checkCatalog({ source: 's', groups: ['a:b'], routes: [{ method: 'GET', path: '/x', group: 'a:b', label: ' Take task ' }] }).routes[0].label, 'Take task');
 });
+
+test('a group may have more than two parts; one part or an empty part is refused', function() {
+  var cat = function(g) { return { source: 's', groups: [g], routes: [{ method: 'GET', path: '/x', group: g }] }; };
+  assert.deepEqual(checkCatalog(cat('configuration:access:view')).groups, ['configuration:access:view']);
+  assert.throws(function() { checkCatalog(cat('jobs')); }, /is not a group/);
+  assert.throws(function() { checkCatalog(cat('jobs::view')); }, /is not a group/);
+  assert.throws(function() { checkCatalog(cat('jobs:view:')); }, /is not a group/);
+});
