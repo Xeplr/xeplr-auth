@@ -219,3 +219,35 @@ test('a group that is Super Admin only by design (system scope) keeps its new ro
     await createCatalogToken('test-app'));
   assert.equal((await knex('apis').where({ name: 'POST /roles/save' }).first('scope')).scope, 'system');
 }));
+
+test('a route naming its label row gets exactly that row\'s roles; one group may be granted unevenly', needsBoth(async function() {
+  // workflows:run: a Viewer may take an inbox task but not start a run.
+  await knex('apis').insert([
+    { id: 'ltake', name: 'Take task', apiGroup: 'workflows:run', isActive: true, mtId1: '*' },
+    { id: 'lstart', name: 'Start workflow run', apiGroup: 'workflows:run', isActive: true, mtId1: '*' }
+  ]);
+  await knex('apisRolesMapping').insert([
+    { id: 'w1', roleId: 'rvw', apiId: 'ltake', isActive: true, mtId1: '*', state: 'enabled' },
+    { id: 'w2', roleId: 'rsa', apiId: 'lstart', isActive: true, mtId1: '*', state: 'enabled' }
+  ]);
+  var r = await send({ source: 'wf', groups: ['workflows:run'], routes: [
+    { method: 'POST', path: '/wf/tasks/:id/claim', group: 'workflows:run', label: 'Take task' },
+    { method: 'POST', path: '/wf/runs/start', group: 'workflows:run', label: 'Start workflow run' },
+    { method: 'POST', path: '/wf/runs/other', group: 'workflows:run', label: 'No such row' },
+    { method: 'POST', path: '/wf/runs/none', group: 'workflows:run' }
+  ] }, await createCatalogToken('test-app'));
+  assert.equal(r.status, 200);
+  async function roles(name) {
+    return (await knex('apisRolesMapping as m').join('apis as a', 'a.id', 'm.apiId').where('a.name', name).orderBy('m.roleId').select('m.roleId'))
+      .map(function(m) { return m.roleId; });
+  }
+  assert.deepEqual(await roles('POST /wf/tasks/:id/claim'), ['rsa', 'rvw'], 'the label row\'s roles');
+  assert.deepEqual(await roles('POST /wf/runs/start'), ['rsa'], 'not the Viewer: that label row is not theirs');
+  assert.deepEqual(await roles('POST /wf/runs/other'), ['rsa', 'rvw'], 'an unknown label: the group\'s holders');
+  assert.deepEqual(await roles('POST /wf/runs/none'), ['rsa', 'rvw'], 'no label: the group\'s holders');
+}));
+
+test('a label is checked: empty or too long is refused', function() {
+  assert.throws(function() { checkCatalog({ source: 's', groups: ['a:b'], routes: [{ method: 'GET', path: '/x', group: 'a:b', label: '  ' }] }); }, /label that is empty/);
+  assert.equal(checkCatalog({ source: 's', groups: ['a:b'], routes: [{ method: 'GET', path: '/x', group: 'a:b', label: ' Take task ' }] }).routes[0].label, 'Take task');
+});
