@@ -80,6 +80,7 @@ await auth.service.invite({ email, name, invitedBy, inviterName, appName })  // 
 | `init(config)` | connect and bind the models, configure JWT and email; checks `REDIS_PREFIX` |
 | `attach()` | secondary connection to the auth database from another process: `{ ready, conn, model(name), service, internalTokenFor(userId, { ttl }) }` |
 | `createInternalToken(user, { ttl })` | an [internal token](#internal-tokens): the server calling its own API as `user` (`{ id, email, name, roles }`) |
+| `createCatalogToken(app, { ttl })` | a token for [`POST /catalog/register`](#an-app-registers-what-it-serves) only: acts as no user, opens nothing else |
 | `router(options)` | the `/auth/api` router; `options.resetBaseUrl` sets where reset links point |
 | `adminRouter()` | the `/auth/api/admin` router |
 | `authMiddleware` | Bearer token check against the Redis session; sets `req.user`; slides within tolerance. An [internal token](#internal-tokens) is served as the user it acts as |
@@ -257,6 +258,7 @@ Auth's own migrations:
 | `0012_default_role_access` | auth's own routes mapped to its default roles: `account:*` to every role, `users:*` `access:*` `settings:*` to Admin, system APIs to nobody but Super Admin |
 | `0013_mapping_state` | `state` (`enabled` / `disabled`) on the four role-mapping tables, default `enabled`; the `module-states` and `module-state` rows, mapped to Super Admin and Admin |
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
+| `0017_catalog_register` | the `POST /auth/api/catalog/register` row, public to the gate (the route checks its own catalog token) |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -381,6 +383,7 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `POST /reset-password` | — | `{ token, newPassword }`; `400` once the link is older than `AUTH_RESET_TOKEN_EXPIRY_MINUTES`. Activates an account that was never activated (the link proves the address) |
 | `GET /me` | ✓ | `{ user, access }` — `user` is the token's claims. With `x-verify-tenant` (`{ "l1": "<company>", "l2": "<workspace>" }`), `access` is as the user is there: their own roles plus the ones their membership gives them ([roles held in a company](#roles-held-in-a-company-or-workspace)). Not a member: `403 NOT_A_MEMBER`; unreadable: `400 BAD_TENANT` |
 | `GET /verify` | ✓ | the check every app's gate makes on every request — see [Every request is checked](#every-request-is-checked) |
+| `POST /catalog/register` | catalog token | an app's routes and menus, at startup — see [An app registers what it serves](#an-app-registers-what-it-serves). `401 NOT_A_CATALOG_TOKEN` for any other token, `400 CATALOG_INVALID` naming what is wrong |
 | `GET /profile` · `PUT /profile` | ✓ | `{ id, email, name, phoneNumber, phoneVerified, profilePicUrl, isActivated }`; PUT takes `name`, `phoneNumber`, `email` |
 | `POST /profile/avatar` | ✓ | multipart `avatar`, an image up to 2 MB; stores the file name only — serving `UPLOAD_DIR` is the app's job |
 | `POST /change-password` | ✓ | `{ oldPassword, newPassword }`; ends every session |
@@ -613,6 +616,31 @@ x-verify-tenant: {"l1":"<company>","l2":"<workspace>"}     ← when the request 
 | `400 { code: 'NO_REQUEST' }` | no method or path named: nothing to check, so refused |
 | `403 { code: 'NOT_A_MEMBER' }` | token good, but no membership for a company or workspace in `x-verify-tenant` |
 | `400 { code: 'BAD_TENANT' }` | `x-verify-tenant` is not `{ "l1": "<id>", … }` of known levels: refused, never read past |
+
+### An app registers what it serves
+
+A package can't write its own `apis` rows: a row holds the full path, and only the app knows where it mounts the package (`/jobs` in one app, `/ops/jobs` in another). So **the app sends the package's catalog at startup, with its prefix applied**, and auth writes what is missing. `@xeplr/base-apis`' `app.mount` does this; by hand:
+
+```js
+var token = await require('@xeplr/auth').createCatalogToken('my-app');   // shares auth's Redis and REDIS_PREFIX
+await fetch(authUrl + '/auth/api/catalog/register', { method: 'POST',
+  headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+  body: JSON.stringify({
+    source: '@xeplr/jobs',
+    groups: ['jobs:view', 'jobs:run'],
+    routes: [{ method: 'GET', path: '/jobs/runs/:id', group: 'jobs:view' },
+             { method: 'POST', path: '/jobs/trigger', group: 'jobs:run' },
+             { method: 'GET', path: '/jobs/health', public: true }],
+    menus:  [{ name: 'Jobs', group: 'jobs:view' }]
+  }) });
+// → { source, added: { routes: [names], menus: [names] }, kept: n }
+```
+
+- **Only a catalog token gets in.** It acts as no user, so the ordinary token check refuses it everywhere else, and no sign-in token (not even Super Admin's) is taken here.
+- **Checked whole.** Every route names a group from `groups` unless it is `public`; a group is `module:action`; a method is GET, POST, PUT, PATCH or DELETE. One mistake refuses the whole catalog and nothing is written.
+- **Insert only.** A route row is named `METHOD /path` (trailing slash dropped). A row or menu whose name exists is left as it is: from then on its group, public flag and role mappings are the admin's. Nothing is deleted.
+- **A new row is mapped to Super Admin only.** Every other role gets it when the app grants the group, in its own `migrations-auth/` (by group name, which carries no prefix) or on the Access Matrix. Public rows are mapped to no one.
+- **Processes starting together** take turns (`pg_advisory_xact_lock`), so each row is written once. The access cache is cleared when anything was added.
 
 ### Is every route in the catalog?
 

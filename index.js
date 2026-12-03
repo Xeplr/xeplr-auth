@@ -464,6 +464,8 @@ module.exports = {
   // A token the server makes for itself (lib/internalToken.js): a library
   // call, never a route. attach().internalTokenFor(userId) reads the user.
   createInternalToken: internalToken.createInternalToken,
+  // A token for POST /auth/api/catalog/register only (no user): app.mount makes one at startup.
+  createCatalogToken: internalToken.createCatalogToken,
   // Hand in @xeplr-workflow/api's resumeByKey to release a step that is
   // waiting for someone to activate. Omitted, activation just activates.
   configureWorkflowResume: authService.configureWorkflowResume,
