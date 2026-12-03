@@ -639,7 +639,7 @@ await fetch(authUrl + '/auth/api/catalog/register', { method: 'POST',
 - **Only a catalog token gets in.** It acts as no user, so the ordinary token check refuses it everywhere else, and no sign-in token (not even Super Admin's) is taken here.
 - **Checked whole.** Every route names a group from `groups` unless it is `public`; a group is `module:action`; a method is GET, POST, PUT, PATCH or DELETE. One mistake refuses the whole catalog and nothing is written.
 - **Insert only.** A route row is named `METHOD /path` (trailing slash dropped). A row or menu whose name exists is left as it is: from then on its group, public flag and role mappings are the admin's. Nothing is deleted.
-- **A new row is mapped to Super Admin only.** Every other role gets it when the app grants the group, in its own `migrations-auth/` (by group name, which carries no prefix) or on the Access Matrix. Public rows are mapped to no one.
+- **A new row goes to the roles that already hold its group, plus Super Admin.** A role mapped to any other row of the same group (the app's own `migrations-auth/`, or the Access Matrix) gets the new row too, with the same state and company — so a package registered into an app that already grants its groups (by label rows, say) keeps working for those roles. A group's system scope carries over. A group nobody holds yet is Super Admin's only, until the app grants it. Public rows are mapped to no one.
 - **Processes starting together** take turns (`pg_advisory_xact_lock`), so each row is written once. The access cache is cleared when anything was added.
 
 ### Is every route in the catalog?

@@ -52,5 +52,8 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "express4": "npm:express@^4.22.3"
   }
 }
