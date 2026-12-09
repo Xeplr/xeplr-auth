@@ -22,7 +22,7 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building, `configureWorkflowResume()`
 - `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
 - `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only; `createCatalogToken()` = no user, scope `catalog:register`, refused by authMiddleware), `lib/seed.js`
-- `models/` — Objection models for every table; `migrations/0001…0017_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `models/` — Objection models for every table; `migrations/0001…0018_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
@@ -40,6 +40,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - Table change → NEW migration (never edit an applied one; `status` reports edited files)
 
 ## Rules and traps
+- `userTenantsMapping`: one row PER ROLE a person holds in a company/workspace, or one bare row (no role) — several per person (0018). Count people with DISTINCT userId; membership = any active row.
 - Paths match like Express: case-insensitive, trailing slash optional, `//` = `/` (`apiMatch.js` `cleanPath()` + `fit()`, `systemScope.js` `isSystemRequest()`). Never compare a request path to a row exactly — `/Reports/save/` reaches the handler and, matching no row, would be enabled.
 - Fails OPEN: a request matching no catalog row, a row with `isPublic`, or a row with NO role mappings is `enabled` for everyone (`requestApiState()`, `apiStateFor()`). A missing row or mapping produces no error — so every app keeps a test on `lib/catalogCheck.js` (`recordRoutes` → `listRoutes` → `buildCatalog` → `findGaps`) that fails on a route with no row, no group or no role besides Super Admin. Refusing such routes is planned for 2.0, once every app's catalog is complete.
 - Workspace rule: every non-public API needs a group and a role besides Super Admin; Super Admin + CompanyAdmin get everything.

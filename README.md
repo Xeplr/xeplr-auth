@@ -259,6 +259,7 @@ Auth's own migrations:
 | `0013_mapping_state` | `state` (`enabled` / `disabled`) on the four role-mapping tables, default `enabled`; the `module-states` and `module-state` rows, mapped to Super Admin and Admin |
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
 | `0017_catalog_register` | the `POST /auth/api/catalog/register` row, public to the gate (the route checks its own catalog token) |
+| `0018_several_company_roles` | **a person may hold several roles in one company** (or workspace): one `userTenantsMapping` row per role held there, or one bare row for a member with no role. Replaces 0005's one-row-per-company rule. Code that counts people counts distinct users |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -403,7 +404,7 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 
 - **They must be a member of that company,** and hold the route **in that company**. Both are checked again in the handler (`reachOf`), not only by the gate: the gate may have decided with another company, because `x-verify-tenant` is the caller's to send. Otherwise: `400 NO_COMPANY`, `403 NOT_A_MEMBER`, or `403 DISABLED`.
 - **`GET /users`:** only the company's members. Each role says `heldIn: 'install'` (given by the Super Admin; shown, not changeable here) or `heldIn: 'company'`.
-- **`POST /user-role`:** gives or takes a role **in the company**, on the person's membership row (`userTenantsMapping`), never install-wide. The person must be a member (`404` if not). Taking away their only role keeps them a member. A role given for the whole install is refused, `403 INSTALL_ROLE`.
+- **`POST /user-role`:** gives or takes a role **in the company**, as a row in `userTenantsMapping` (one per role; a person may hold several there, `0018`), never install-wide. The person must be a member (`404` if not). Taking away their only role keeps them a member. A role given for the whole install is refused, `403 INSTALL_ROLE`.
 - **`POST /users/:id/activate` and `/two-factor/reset`:** members only; anyone else is `404`.
 - **What a role reaches** (`access-role`, `module-role`, `module-state`): only for the company's own roles (`mtId1` = the company). A generic role (Viewer, Creator…) is every company's: `403 INSTALL_WIDE`.
 - **The catalog itself** (`POST /master/apis|pages|elements|menus`, and their deletes): Super Admin only, `403 INSTALL_WIDE`.
