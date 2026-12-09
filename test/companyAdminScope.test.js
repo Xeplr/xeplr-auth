@@ -211,3 +211,26 @@ test('the app\'s own request (x-company-id only, no x-verify-tenant): a company\
   var dave = await call({ id: 'udave', roles: ['Viewer'] }, 'GET', A + '/users', null, { verify: false });
   assert.equal(dave.status, 403, 'a member with no admin role there: refused');
 });
+
+test('several roles in one company (0018): each its own row; taking the last one keeps the membership', async function(t) {
+  if (skip) return t.skip(skip);
+  await person('uerin', null, [['c1', null]]);
+  assert.equal((await call(boss, 'POST', A + '/user-role', { userId: 'uerin', roleId: role.Editor, assign: true })).status, 200);
+  var second = await call(boss, 'POST', A + '/user-role', { userId: 'uerin', roleId: role['C1 Analyst'], assign: true });
+  assert.equal(second.status, 200, 'a second role in the same company: ' + JSON.stringify(second.body));
+  var rows = await knex('userTenantsMapping').where({ userId: 'uerin', value: 'c1', isActive: true }).pluck('roleId');
+  assert.deepEqual(rows.sort(), [role.Editor, role['C1 Analyst']].sort());
+  var listed = (await call(boss, 'GET', A + '/users')).body.filter(function(u) { return u.id === 'uerin'; })[0];
+  assert.deepEqual(listed.roles.map(function(r) { return r.name; }).sort(), ['C1 Analyst', 'Editor'], 'both, once each');
+  assert.equal((await call(boss, 'POST', A + '/user-role', { userId: 'uerin', roleId: role.Editor, assign: true })).status, 200, 'giving it again changes nothing');
+  assert.equal((await knex('userTenantsMapping').where({ userId: 'uerin', value: 'c1' })).length, 2);
+
+  await call(boss, 'POST', A + '/user-role', { userId: 'uerin', roleId: role.Editor, assign: false });
+  assert.deepEqual(await knex('userTenantsMapping').where({ userId: 'uerin', value: 'c1' }).pluck('roleId'), [role['C1 Analyst']]);
+  await call(boss, 'POST', A + '/user-role', { userId: 'uerin', roleId: role['C1 Analyst'], assign: false });
+  assert.deepEqual(await knex('userTenantsMapping').where({ userId: 'uerin', value: 'c1', isActive: true }).pluck('roleId'), [null], 'still a member');
+
+  await assert.rejects(knex('userTenantsMapping').insert({ id: 'tdupbare', userId: 'uerin', level: 'l1', value: 'c1', roleId: null, isActive: true }),
+    /one_bare_row/, 'one bare row per company');
+  await migrate('0018_several_company_roles.sql');   // re-run: nothing changes, nothing fails
+});
