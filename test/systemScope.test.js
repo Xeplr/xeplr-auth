@@ -58,12 +58,18 @@ before(async function() {
   await admin.raw('CREATE DATABASE ??', [DB]);
   knex = knexLib({ client: 'pg', connection: { database: DB } });
   for (var f of ['0001_extensions.sql', '0002_users.sql', '0003_catalog_tables.sql', '0004_role_mappings.sql',
-                 '0006_seed_catalog.sql', '0007_license_module.sql', '0010_system_scope.sql', '0013_mapping_state.sql']) {
+                 '0005_user_tenants_mapping.sql', '0006_seed_catalog.sql', '0007_license_module.sql', '0010_system_scope.sql', '0013_mapping_state.sql']) {
     await migrate(f);
   }
   BaseModel.knex(knex);
   await knex('roles').insert({ id: 'rca000000000000000000001', name: 'CompanyAdmin', isActive: true, mtId1: '*' });
   await knex('users').insert({ id: 'u2', email: 'x@y.z', isActive: true });
+  await knex('users').insert({ id: 'u1', email: 'u1@y.z', isActive: true });
+  // The company admin (u1) and the person they give roles to (u2) are both c1's members.
+  await knex('userTenantsMapping').insert([
+    { id: 'tu1c1', userId: 'u1', level: 'l1', value: 'c1', isActive: true },
+    { id: 'tu2c1', userId: 'u2', level: 'l1', value: 'c1', isActive: true }
+  ]);
 
   var app = express();
   app.use(express.json());
@@ -151,7 +157,9 @@ test('only Super Admin assigns a system role', async function(t) {
   var ok = await call('POST', '/auth/api/admin/user-role', { userId: 'u2', roleId: sa, assign: true }, SA);
   assert.equal(ok.status, 200);
   var company = await call('POST', '/auth/api/admin/user-role', { userId: 'u2', roleId: await roleId('CompanyAdmin'), assign: true }, CA);
-  assert.equal(company.status, 200, 'company roles work as before');
+  assert.equal(company.status, 200, 'a company role is given');
+  assert.ok(await knex('userTenantsMapping').where({ userId: 'u2', value: 'c1', roleId: await roleId('CompanyAdmin') }).first(),
+    'in c1 only (companyAdminScope.test.js), never for the whole install');
 });
 
 test('system APIs are never offered or granted to a role', async function(t) {

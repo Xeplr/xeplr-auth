@@ -399,14 +399,24 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 
 **Every admin route requires a valid token and is checked against the catalog** (`accessGate`, see [Every request is checked](#every-request-is-checked)): a signed-in user without a role mapped to the route gets `403`. System APIs among them (role create, rename, delete and copy) are Super Admin only on top of that — [system scope](#system-scope). So are the `menu-items` routes.
 
+**A company's admin acts in their company only** (multi-tenant apps, `AUTH_TENANT_HEADER` set; since 1.11.2). The catalog, the role mappings and every account belong to the whole install, so anyone but the Super Admin is limited to the company named in `AUTH_TENANT_HEADER`. Without this, one company's admin could list every user on the install and give themselves an admin role for the whole install, which is admin of every company.
+
+- **They must be a member of that company,** and hold the route **in that company**. Both are checked again in the handler (`reachOf`), not only by the gate: the gate may have decided with another company, because `x-verify-tenant` is the caller's to send. Otherwise: `400 NO_COMPANY`, `403 NOT_A_MEMBER`, or `403 DISABLED`.
+- **`GET /users`:** only the company's members. Each role says `heldIn: 'install'` (given by the Super Admin; shown, not changeable here) or `heldIn: 'company'`.
+- **`POST /user-role`:** gives or takes a role **in the company**, on the person's membership row (`userTenantsMapping`), never install-wide. The person must be a member (`404` if not). Taking away their only role keeps them a member. A role given for the whole install is refused, `403 INSTALL_ROLE`.
+- **`POST /users/:id/activate` and `/two-factor/reset`:** members only; anyone else is `404`.
+- **What a role reaches** (`access-role`, `module-role`, `module-state`): only for the company's own roles (`mtId1` = the company). A generic role (Viewer, Creator…) is every company's: `403 INSTALL_WIDE`.
+- **The catalog itself** (`POST /master/apis|pages|elements|menus`, and their deletes): Super Admin only, `403 INSTALL_WIDE`.
+- **A single-tenant app** (`AUTH_TENANT_HEADER=none`) keeps the install as its admin's reach: there is one company.
+
 | route | |
 |---|---|
-| `GET /users` | users with their roles, `isActivated`, `twoFactorMethod`, `hasAuthenticator`, and `invitePending` (invited, no password set yet — they activate by accepting the invite) |
+| `GET /users` | users with their roles, `isActivated`, `twoFactorMethod`, `hasAuthenticator`, and `invitePending` (invited, no password set yet — they activate by accepting the invite). A company's admin: its members only, roles marked `heldIn` |
 | `POST /users/:id/two-factor/reset` | `users:edit` — clears someone's second step (method and authenticator); every device they trusted asks again. For a person who lost their phone |
 | `POST /users/:id/activate` | `users:edit` — activates an account without its emailed link and grants the `AUTH_REGISTER_ROLES` roles; `409` if already activated or invited without a password yet |
 | `GET /roles` | `[{ id, name, scope, mtId1 }]`: the current company's roles and the generic ones; system roles only for Super Admin |
 | `GET /access-items` | `{ apis, pages, elements, menus }`, each with its roles |
-| `POST /user-role` | `{ userId, roleId, assign }` — grant or remove a role |
+| `POST /user-role` | `{ userId, roleId, assign }` — grant or remove a role: for the install (Super Admin, single-tenant apps), else in the company → `{ ok, heldIn: 'company' }` |
 | `POST /access-role` | `{ type: apis\|pages\|elements\|menus, itemId, roleId, assign }` |
 | `POST /module-role` | `{ module, action, roleId, assign }` — every item of every type whose group is `module:action` |
 | `GET /master/<type>` | `<type>` is `roles`, `apis`, `pages`, `elements` or `menus` |

@@ -52,7 +52,7 @@ async function call(user, method, url, body) {
   return { status: res.status, body: json };
 }
 
-var viewer, adminUser;
+var viewer, adminUser, superUser;
 var catalogCheck = require('../lib/catalogCheck');
 catalogCheck.recordRoutes(express);   // before the routers below are built
 
@@ -72,6 +72,9 @@ before(async function() {
   BaseModel.knex(knex);
   viewer = await userWithRole('uviewer', 'Viewer');
   adminUser = await userWithRole('uadmin', 'Admin');
+  superUser = await userWithRole('usuper', 'Super Admin');
+  // A company's admin acts in the companies they belong to (companyAdminScope.test.js).
+  await knex('userTenantsMapping').insert({ id: 'tuadminc1', userId: 'uadmin', level: 'l1', value: 'c1', isActive: true });
 
   var app = express();
   app.use(express.json());
@@ -160,6 +163,10 @@ test('Disabled for a role: stored, listed, refused by the check, shown greyed, a
   assert.equal(r.status, 403, 'a Viewer cannot change states');
 
   r = await call(adminUser, 'POST', '/auth/api/admin/module-state', { scope: 'role', module: 'reports', action: 'view', roleId: viewerRole, state: 'disabled' });
+  assert.equal(r.status, 403, 'Viewer is every company\'s role: not one company\'s admin to change');
+  assert.equal(r.body.code, 'INSTALL_WIDE');
+
+  r = await call(superUser, 'POST', '/auth/api/admin/module-state', { scope: 'role', module: 'reports', action: 'view', roleId: viewerRole, state: 'disabled' });
   assert.equal(r.status, 200);
   assert.equal(r.body.changed, 2, 'the API and the menu of that module/action');
 
@@ -177,7 +184,7 @@ test('Disabled for a role: stored, listed, refused by the check, shown greyed, a
   assert.ok(menu, 'still on the rail');
   assert.equal(menu.disabled, true, 'marked so the UI can grey it out');
 
-  r = await call(adminUser, 'POST', '/auth/api/admin/module-state', { scope: 'role', module: 'reports', action: 'view', roleId: viewerRole, state: null });
+  r = await call(superUser, 'POST', '/auth/api/admin/module-state', { scope: 'role', module: 'reports', action: 'view', roleId: viewerRole, state: null });
   assert.equal(r.status, 200);
   assert.equal((await service.requestApiState('uviewer', 'GET', '/reports')).state, 'enabled');
   me = (await call(viewer, 'GET', '/auth/api/me')).body.access;
