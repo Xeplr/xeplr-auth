@@ -26,6 +26,7 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
+Auth's own routes: `accessGate` tenants = `x-verify-tenant` → MT headers → `AUTH_TENANT_HEADER` company (`companyTenants`), so a company-held role counts.
 App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` → `refusedTenant()` (if `x-verify-tenant`) → `requestApiState(method, path)` → `matchApi()` over catalog names → `userApiState()` (licence → public → role mappings, incl. tenant roles) → 200 `{ user, access, state, tenant }` or 403 `DISABLED|HIDDEN|UNLICENSED|NOT_A_MEMBER`.
 
 ## To change X, edit Y
