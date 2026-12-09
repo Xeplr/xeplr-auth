@@ -198,3 +198,16 @@ test('a single-tenant app (AUTH_TENANT_HEADER none): its admin still has the who
     process.env.AUTH_TENANT_HEADER = 'x-company-id';
   }
 });
+
+test('the app\'s own request (x-company-id only, no x-verify-tenant): a company\'s admin reaches the Admin pages there, and only there', async function(t) {
+  if (skip) return t.skip(skip);
+  var mine = await call(boss, 'GET', A + '/users', null, { verify: false });
+  assert.equal(mine.status, 200, 'the role held in c1 counts in c1: ' + JSON.stringify(mine.body));
+  assert.deepEqual(mine.body.map(function(u) { return u.id; }).sort(), ['ualice', 'uboss']);
+  assert.equal((await call(boss, 'GET', A + '/roles', null, { verify: false })).status, 200);
+  var elsewhere = await call(boss, 'GET', A + '/users', null, { company: 'c2', verify: false });
+  assert.equal(elsewhere.status, 403, 'in c2 they hold nothing but Viewer');
+  await person('udave', 'Viewer', [['c1', null]]);
+  var dave = await call({ id: 'udave', roles: ['Viewer'] }, 'GET', A + '/users', null, { verify: false });
+  assert.equal(dave.status, 403, 'a member with no admin role there: refused');
+});
