@@ -510,5 +510,9 @@ module.exports = {
   ticketService,
   hooks,
   licence,
+  // Company SSO (lib/sso.js): a company's own code — sso.forCompany(companyId,
+  // { mapRequest, mapUser, beforeRegister, afterSignIn }) — and an app's
+  // workspace check, sso.checkTenancy(fn). Set them in the script that boots auth.
+  sso: require('./lib/sso'),
   models
 };

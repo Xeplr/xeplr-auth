@@ -95,11 +95,12 @@ await auth.service.invite({ email, name, invitedBy, inviterName, appName })  // 
 | `ticketService` | `issueTicket`, `consumeTicket` — single-use 30-second tickets for SSE / WebSocket |
 | `authHelper` | `configure`, `hashPassword`, `comparePassword`, `generateAccessToken`, `verifyToken`, `decodeVerified`, `generateId`, … |
 | `hooks` | `on(identifier, event, fn)`, `fire`, `setHooksEnabled` |
+| `sso` | [company SSO](#company-sso): `forCompany(companyId, { mapRequest, mapUser, beforeRegister, afterSignIn })` — a company's own code; `checkTenancy(fn)` — the app's workspace check; `forget(companyId?)` |
 | `licence` | `use({ modulesFor })`: which sold modules a user may use — see [Licensed modules](#licensed-modules) |
 | `seedSuperAdmin(knex, { email, password, name? })` | insert-if-absent super admin user + role mapping, for apps seeding from JS |
 | `configureWorkflowResume(fn)` | hand in `@xeplr-workflow/api`'s `resumeByKey`; activation with a `workflowKey` then resumes that workflow (best-effort) |
 | `requiredEnv` | the env names this package needs, for an app's `env.required.js`; `requiredEnv.activationLinkVar` names the activation-link variable in use |
-| `models` | Objection models: `User`, `Role`, `Api`, `UiPage`, `UiElement`, `Menu`, the five `*RolesMapping`, `UserTenantsMapping` |
+| `models` | Objection models: `User`, `Role`, `Api`, `UiPage`, `UiElement`, `Menu`, the five `*RolesMapping`, `UserTenantsMapping`, `UserLogin` |
 
 ## Environment
 
@@ -262,6 +263,7 @@ Auth's own migrations:
 | `0017_catalog_register` | the `POST /auth/api/catalog/register` row, public to the gate (the route checks its own catalog token) |
 | `0018_several_company_roles` | **a person may hold several roles in one company** (or workspace): one `userTenantsMapping` row per role held there, or one bare row for a member with no role. Replaces 0005's one-row-per-company rule. Code that counts people counts distinct users |
 | `0019_google_sign_in` | [Sign in with Google](#signing-in-with-google): `users.emailProvenOn` (filled from activation for accounts that activated themselves), `userLogins` (provider + subject → user), a unique index on `users.normalizedEmail` (left out, with a notice, when duplicates exist), the five new routes with their role mappings, the `Google Sign In` page |
+| `0020_company_sso` | [Company SSO](#company-sso): `ssoKeys` (hashed, per company), `ssoCalls` (the record), the `sso/*` routes (public: the key is checked in the handler) and the `sso:manage` admin routes, mapped to every role that can activate a person by hand plus Super Admin and Admin |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -349,6 +351,57 @@ Off unless turned on: with none of the settings below, signing in is email and p
 **Who reaches the routes** (migration `0019`): the two Google routes are public; the three `account:*` ones go to every role that already opens its own profile, as `0015` did. The new `uiPages` row is `Google Sign In`.
 
 `@xeplr/ui-account` draws the button, the `/auth/google` page and "Ways you sign in". **Turn `google` on only with that version or newer.**
+
+## Company SSO
+
+A company's own system — its HR system, its intranet — manages that company's people over an API, server to server, with a **key that belongs to the company** (`lib/sso.js`, routes `lib/ssoRouter.js`). No setting turns it on: a company has it once its admin makes a key.
+
+**The key is the company.** Every call is held to the key's company (`mtId1`); nothing in a request can name another — an `mtId1` or `companyId` in the body is dropped. One company's key cannot see, change or sign in another company's people.
+
+**Keys.** The company's admin makes them (`POST /admin/sso/keys { name }`): `xsso_…`, **shown once**; only a SHA-256 hash is kept. Two live keys per company, so one can be swapped for the next without a gap; a revoked key is refused at once (`401 SSO_KEY_INVALID`). The company's system sends it as `x-xeplr-sso-key`. A person's token is not a key.
+
+| # | the company's system calls | body / answer |
+|---|---|---|
+| 7a | `POST /sso/users` | `{ externalId, email?, phone?, name?, mtId2?, mtId3?, mtId4?, roles?: ['Viewer', …] }` → `201 { user, created: true }`, or `200` the same person again. A new account is **activated**, has **no password** and gets the sign-up roles (`AUTH_REGISTER_ROLES`, as sign-up and Google do; unset → `503 REGISTER_ROLES_NOT_SET`), plus `roles` in the company and a membership of each workspace named. No email → an address that can never receive mail (`<id>@<company>.sso.invalid`). |
+| 7b | `POST /sso/sign-in` | `{ login }` — their id for the person, an email, or a phone number → `{ ticket, url, expiresIn: 60 }`. Send the browser to `url` (the UI's `/auth/sso`, on the activation page's site); it redeems the ticket once with `POST /sso/redeem`. Tokens never pass through the company's system. |
+| 7c | `GET /sso/users/:externalId` | `{ user, memberships: [{ level: 'company' \| 'mtId2' …, value, role }] }` — this company's only |
+| 7d | (the person) `POST /logout` | unchanged: signs out this session |
+| 7e | `POST /sso/users/:externalId/roles` | `{ role, mtId2?…mtId4? }` → in the deepest workspace named, else the company |
+| 7f | `DELETE /sso/users/:externalId/roles/:role` | `?mtId2=…` the same way; the membership stays, with no role, when it was the only one there; `404 ROLE_NOT_HELD` |
+| 7g | `POST /sso/users/:externalId/sign-out` | ends every session the person has |
+
+**One person, one account — never someone else's.** A registration with the email or verified number of an account **already in the company** links that account. An account that is **not** a member is refused (`409 ACCOUNT_ELSEWHERE`): otherwise a company's key could take over anyone on the install by naming their email. Invite them to the company first. The company's word on an email does not prove it here (`emailProvenOn` stays empty), so Google sign-in to that account waits until the person proves it (a reset link).
+
+**Roles**: the company's own and generic ones, by name in any case; never a system role (`403 SYSTEM_SCOPE`), never another company's (`404 ROLE_NOT_FOUND`). Held on `userTenantsMapping`, exactly as a role given by the company's admin.
+
+**Workspaces.** `mtId2`–`mtId4` are the app's ids, and auth cannot tell which company a workspace belongs to. Memberships made here are stamped with the key's company; an app that can tell registers a check, and a workspace it refuses is `403 NOT_A_MEMBER`:
+
+```js
+require('@xeplr/auth').sso.checkTenancy(async function (companyId, level, value) { return belongsTo(companyId, value); });
+```
+
+Without it the ids are taken as given — the app's data stays apart anyway, keyed by company and workspace together.
+
+**A company's own code.** Written for one company, plugged in by the host app at start-up — **never in this package, which is public**:
+
+```js
+require('@xeplr/auth').sso.forCompany('<companyId>', {
+  mapRequest: async (operation, body, ctx) => ({ ...body, mtId2: regionToWorkspace(body.region) }),  // their shape → ours
+  mapUser: (user, ctx) => ({ ...user, employeeNo: user.externalId }),                                 // ours → theirs
+  beforeRegister: async (person, ctx) => { if (isTemp(person)) throw new Error('No accounts for temporary staff') },
+  afterSignIn: async (user, ctx) => {}
+});
+```
+
+It runs after the key is checked and can never change the company: `mtId1` is set again after `mapRequest`. A throw refuses the call with its message (`400 REFUSED_BY_COMPANY`, or the `status`/`code` it carries). An unknown hook name is refused when registered.
+
+**Signing in** with the ticket is a first step like any other: a second step is asked exactly as after a password. The ticket lives 60 seconds and is used once. Only a member of the company, active and activated, gets one.
+
+**The record.** Every call made with a key is written to `ssoCalls` — key, operation, person, status, code — refusals included; a call with no valid key records nothing. `GET /admin/sso/calls` shows the company's, latest first.
+
+**Who manages keys** (migration `0020`, group `sso:manage`): every role that can already activate a person by hand — auth's Admin and an app's company admin role (BI's CompanyAdmin) — plus Super Admin and Admin by name. A company's admin acts only in their own company (`reachOf`); the Super Admin in the company the request names. The `sso/*` routes are public in the catalog: they take no person's token, and the key is checked in the handler.
+
+**Not built yet:** the UI — the admin screen for keys and calls, and the `/auth/sso` page that redeems the ticket — comes with `@xeplr/ui-account`. Until then a company's system can be set up and tested with the API alone.
 
 ## Sessions and tokens
 
@@ -458,6 +511,8 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 |---|---|
 | `GET /users` | users with their roles, `isActivated`, `twoFactorMethod`, `hasAuthenticator`, and `invitePending` (invited, no password set yet — they activate by accepting the invite). A company's admin: its members only, roles marked `heldIn` |
 | `POST /users/:id/two-factor/reset` | `users:edit` — clears someone's second step (method and authenticator); every device they trusted asks again. For a person who lost their phone |
+| `GET /sso/keys` · `POST /sso/keys` · `DELETE /sso/keys/:id` | `sso:manage` — the company's [SSO](#company-sso) keys: list (no key, no hash), make `{ name }` → `201 { id, name, key, keyPrefix }` (the key shown once; `409 TOO_MANY_KEYS` past two live), revoke (`404 KEY_NOT_FOUND` for another company's) |
+| `GET /sso/calls` | `sso:manage` — `{ calls }`, the company's latest calls made with its keys (`?limit`, at most 500) |
 | `POST /users/:id/activate` | `users:edit` — activates an account without its emailed link and grants the `AUTH_REGISTER_ROLES` roles; `409` if already activated or invited without a password yet |
 | `GET /roles` | `[{ id, name, scope, mtId1 }]`: the current company's roles and the generic ones; system roles only for Super Admin |
 | `GET /access-items` | `{ apis, pages, elements, menus }`, each with its roles |
@@ -830,6 +885,8 @@ npm test          # node --test test/*.test.js
 - never asked twice for the same proof;
 - a trusted device, and an admin reset;
 - the settings refused by name, and text messages with no provider.
+
+`test/companySso.test.js` runs company SSO over HTTP with two companies (local PostgreSQL and Redis, real tokens and sessions, real mail for the second step; skipped without them): who manages keys; keys shown once, two live at most, revoked for good, another company's out of reach; no key, a wrong one or a person's token refused; register, again, with no email, linking a member, refusing an account elsewhere, refusing without `AUTH_REGISTER_ROLES`; roles — system, another company's, a workspace's, taken away; one company's key against the other's people, and a body naming another company; tickets by id, email and number, used once, a second step after one; sign out everywhere; a company's own code mapping, refusing and never changing the company; an app's workspace check; the record of calls.
 
 `test/googleSignIn.test.js` runs Google sign-in over HTTP (local PostgreSQL and Redis, real mail; skipped without them). **Google itself is stood in for at one step**: a local server answers Google's token and signing-key endpoints with tokens signed by a key made in the test, because Google blocks automated sign-ins. Before a release, sign in once by hand against real Google. Everything on our side runs as in production. It covers:
 - turned off, and the missing setting named;
