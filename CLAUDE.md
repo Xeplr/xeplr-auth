@@ -1,6 +1,6 @@
 # @xeplr/auth — map
 
-The auth service: users, sign-up/activation/invite, password + code sign-in + second step, JWT access
+The auth service: users, sign-up/activation/invite, password + code + Google sign-in + second step, JWT access
 tokens with Redis sessions, the access catalog (`apis`, `menus`, `uiPages`, `uiElements` + role mappings,
 licence modules, system scope, company/workspace roles) and `GET /verify`, which every other app's gate
 (`@xeplr/base-apis` `remoteAuth`) calls per request. Runs standalone (`xeplr-auth-server` → `boot()`) or
@@ -9,7 +9,7 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 
 ## Where things are
 - `index.js` — `init()`, `start()` (createApp with `auth: false`, mounts `/auth/api` + `/auth/api/admin`), `boot()` (env-driven: redis probe → `sqlMigrator.up` with `migrationsFor('auth')` → email → `signInSteps.checkSettings()` → `start()` → `banner()`), `attach()` (unbound conn + `model()` + `internalTokenFor()`), `requiredEnv`
-- `lib/authRouter.js` → `createAuthRouter()` — public: register, resend-activation, activate, invite-preview/accept, login (+ `/login/code*`, `/login/second-step/*`), sign-in-options, forgot/reset-password, refresh, logout. Gated by `signedInAndAllowed` (= authMiddleware + accessGate): me, profile, avatar, change-password, phone OTP, two-factor, sse-ticket. `/verify` (authMiddleware only); `/catalog/register` (catalog token only → `lib/catalogRegister.js`)
+- `lib/authRouter.js` → `createAuthRouter()` — public: register, resend-activation, activate, invite-preview/accept, login (+ `/login/code*`, `/login/second-step/*`, `/login/google/start`, `/login/google`), sign-in-options, forgot/reset-password, refresh, logout. Gated by `signedInAndAllowed` (= authMiddleware + accessGate): me, profile, avatar, change-password, sign-in-ways, set-password, phone OTP, two-factor, sse-ticket. `/verify` (authMiddleware only); `/catalog/register` (catalog token only → `lib/catalogRegister.js`)
 - `lib/adminRouter.js` → `createAdminRouter()` — `authMiddleware` → `systemScopeGuard()` → `accessGate()` on all; users, roles, access-items, user-role, access-role, module-role/states, `master/*` CRUD, menu-items, `master/apis/scope`; `requireSuperAdmin()`, `refuseSystemRole()`
 - `lib/authMiddleware.js` (token → `req.user`, sliding refresh) + `lib/tokenDecision.js → decide()` (pure)
 - `lib/authHelper.js` — JWT sign/verify, bcrypt, ids; `lib/sessionService.js` — Redis sessions (create/rotate/slide/evict/destroy); `lib/redisPrefix.js` — `REDIS_PREFIX` required, shared default refused
@@ -19,10 +19,11 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `lib/catalogCheck.js` — for apps' tests: `recordRoutes(express)`, `listRoutes(app)`, `buildCatalog({ connectionName, dirs })`, `loadCatalog(knex)`, `findGaps({ routes, catalog, publicPaths })`
 - `lib/systemScope.js` — `isSuperAdmin()`, `systemScopeGuard()` (`apis.scope = 'system'`)
 - `lib/mtMembershipMiddleware.js` — `readTenants()` (`x-verify-tenant` JSON), `refusedTenant()`, `tenantsOfRequest()`; `lib/tenant.js` — `AUTH_TENANT_HEADER` → company a role is created in
-- `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building, `configureWorkflowResume()`
+- `lib/authService.js` — register, activate, invite, login, forgot/reset, phone OTP, activation link building (`linkFor()`), `configureWorkflowResume()`; ways in held outside: `signInWithLogin()` (→ `signInTarget()` → `linkByEmail()`), `signInWays()`, `setPassword()`, `unlinkLogin()`
+- `lib/google.js` — Google's OpenID Connect protocol only: `start()` (state + PKCE + nonce in Redis), `finish()` (GETDEL state, code → ID token, verify with Google's keys), `returnUrl()` (origin of the activation link + `/auth/google`), `missing()`, `useEndpoints()` (tests' stand-in)
 - `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
 - `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only; `createCatalogToken()` = no user, scope `catalog:register`, refused by authMiddleware), `lib/seed.js`
-- `models/` — Objection models for every table; `migrations/0001…0018_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `models/` — Objection models for every table (`UserLogin` = `userLogins`); `migrations/0001…0019_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
@@ -36,6 +37,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - How a request maps to a catalog row → `lib/apiMatch.js` (`:params`; a last `*` = the rest of the path, any depth)
 - Token lifetime / sliding → `lib/tokenDecision.js`, `lib/sessionService.js`
 - Sign-in methods / 2FA → `lib/signInSteps.js`; emails + links → `lib/authService.js`
+- Which account an outside sign-in opens (link / make / refuse) → `authService.linkByEmail()`; Google's checks → `lib/google.js` `finish()`
 - New required env → `requiredEnv` in `index.js` + README → Environment
 - Table change → NEW migration (never edit an applied one; `status` reports edited files)
 
@@ -51,6 +53,8 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - `/auth/api/admin` role routes keep `requireSuperAdmin` as a second line even though `systemScopeGuard` covers them.
 - `AUTH_DB_NAME` falls back to `'auth'` in `init()`/`boot()`/`attach()` (it is in `requiredEnv`, so `checkEnv` catches it if spread).
 - `attach()` uses `bind: false`; don't bind auth models globally in a host app.
+- `User.query()` hides `isActive = false` rows (BaseModel): to refuse a deactivated account as one, look it up with raw knex (`authService.anyUser()`).
+- `users.emailProvenOn`: set by activation link, invite accept, reset, Google; cleared by a profile email change; NOT set by admin activate. An outside sign-in links to an existing account by email only when it is set. A new path that proves or changes an email must keep this.
 
 ## Test
-- `npm test` (`node --test test/*.test.js`). Most files need local Postgres (via `pg` defaults / `PG*` env — the current OS user on localhost works) and Redis on localhost:6379; each creates and drops its own database and skips when either is missing. `signInSteps`/`signUpFlow` run real SMTP/SMS listeners in-process. `tokenDecision`, `redisPrefix` need nothing. `tests/` is not run.
+- `npm test` (`node --test test/*.test.js`). Most files need local Postgres (via `pg` defaults / `PG*` env — the current OS user on localhost works) and Redis on localhost:6379; each creates and drops its own database and skips when either is missing. `signInSteps`/`signUpFlow` run real SMTP/SMS listeners in-process. `tokenDecision`, `redisPrefix` need nothing. `googleSignIn` stands in a local server for Google's token + keys endpoints (`google.useEndpoints`); `authRoutesAccess` loads every migration and fails on a route with no catalog row. `tests/` is not run.

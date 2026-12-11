@@ -42,7 +42,8 @@ class User extends BaseModel {
         normalizedEmail: { type: ['string', 'null'], maxLength: 255 },
         twoFactorMethod: { type: ['string', 'null'], maxLength: 20 },
         totpSecret: { type: ['string', 'null'], maxLength: 500 },
-        twoFactorChangedOn: { type: ['string', 'null'] }
+        twoFactorChangedOn: { type: ['string', 'null'] },
+        emailProvenOn: { type: ['string', 'null'] }
       }
     };
   }

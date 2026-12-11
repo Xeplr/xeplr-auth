@@ -249,6 +249,17 @@ async function boot() {
     baseUrl: process.env.AUTH_ACTIVATION_BASE_URL || null
   });
 
+  // Google needs its client and a site to come back to; refused at the start,
+  // named, rather than by the first person who presses the button.
+  if (signIn.login.indexOf('google') !== -1) {
+    var googleGaps = require('./lib/google').missing(authService.linkFor('activation'));
+    if (googleGaps.length) {
+      console.error('\n[xeplr-auth] Signing in with Google is turned on (AUTH_LOGIN_METHODS has google) but ' +
+        googleGaps.join(' and ') + ' ' + (googleGaps.length > 1 ? 'are' : 'is') + ' not set.\n');
+      process.exit(1);
+    }
+  }
+
   var server = await start({
     database: database,
     connectionName: connName,
@@ -310,6 +321,9 @@ function banner(email, signIn) {
     ['sign in with',       signIn ? signIn.login.join(', ') : '?'],
     ['second step',        signIn ? (signIn.mode === 'off' ? 'off' : signIn.mode + ' — ' + signIn.methods.join(', ')) : '?'],
     ['trust a device',     signIn ? (signIn.trustDays ? signIn.trustDays + ' days' : 'never') : '?'],
+    // The address to register with Google as an authorised redirect URI.
+    ['google returns to',  signIn && signIn.login.indexOf('google') !== -1
+      ? require('./lib/google').returnUrl(authService.linkFor('activation')) : '(Google sign-in off)'],
     // Names the VARIABLE it resolved through, not just "set" — with a shared
     // default and a per-service override, "which server am I on" is otherwise
     // a guess.

@@ -139,7 +139,8 @@ Everything in `requiredEnv`, plus a connection. `requiredEnv` includes the sign-
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | the session store |
 | `REDIS_PASSWORD` / `REDIS_DB` | none / `0` | read by `@xeplr/utils`' cache |
 | `UPLOAD_DIR` | `./uploads` | where avatar uploads are written |
-| `AUTH_LOGIN_METHODS` | `password` | the ways in, comma-separated: `password`, `email_otp` (a code by email instead of a password), `phone_otp` (a code by text to a **verified** mobile number) — [details](#other-ways-in-a-code-and-the-second-step) |
+| `AUTH_LOGIN_METHODS` | `password` | the ways in, comma-separated: `password`, `email_otp` (a code by email instead of a password), `phone_otp` (a code by text to a **verified** mobile number), `google` ([Sign in with Google](#signing-in-with-google)) — [details](#other-ways-in-a-code-and-the-second-step) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | **required when `AUTH_LOGIN_METHODS` has `google`**: the service refuses to start without them, naming the one missing. From the Google Cloud console (an OAuth client of type *Web application*) |
 | `AUTH_2FA` | `off` | the second step: `off`, `optional` (each person turns it on in their profile) or `required` (everyone; with nothing set up, an emailed code). `required` refuses to start when mail is known not to work |
 | `AUTH_2FA_METHODS` | `authenticator,email` | what a second step may use: `authenticator`, `email`, `sms`. **`email` is always offered**, listed or not — the way back in for someone who cannot open their app |
 | `AUTH_2FA_TRUST_DAYS` | `0` | "Trust this device" for this many days; `0` never offers it |
@@ -260,6 +261,7 @@ Auth's own migrations:
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
 | `0017_catalog_register` | the `POST /auth/api/catalog/register` row, public to the gate (the route checks its own catalog token) |
 | `0018_several_company_roles` | **a person may hold several roles in one company** (or workspace): one `userTenantsMapping` row per role held there, or one bare row for a member with no role. Replaces 0005's one-row-per-company rule. Code that counts people counts distinct users |
+| `0019_google_sign_in` | [Sign in with Google](#signing-in-with-google): `users.emailProvenOn` (filled from activation for accounts that activated themselves), `userLogins` (provider + subject → user), a unique index on `users.normalizedEmail` (left out, with a notice, when duplicates exist), the five new routes with their role mappings, the `Google Sign In` page |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -310,6 +312,43 @@ Off unless turned on: with none of the settings below, signing in is email and p
 - This covers each app's own roles (BI's CompanyAdmin, Creator, Viewer) without a migration in the app.
 
 `@xeplr/ui-account` 1.6 draws all of this on its sign-in and profile pages. **Turn `AUTH_2FA` on only with that version or newer**, because an older sign-in page does not know what to do with `{ secondStep }`.
+
+## Signing in with Google
+
+`AUTH_LOGIN_METHODS=password,google`, plus `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Standard OpenID Connect: the code flow with PKCE (`lib/google.js`). It ends in the same tokens and session as a password, so `/verify`, every app's gate and the access catalog work unchanged.
+
+**Where Google sends people back is not a setting.** It is the UI's `/auth/google` page, on the site the activation link points at (`AUTH_ACTIVATION_URL`): `https://app.example.com/auth/activate` → `https://app.example.com/auth/google`. Register that address with Google as an *Authorised redirect URI*; the startup banner prints it (`google returns to`). Without `AUTH_ACTIVATION_URL` the service refuses to start with `google` on.
+
+1. The sign-in page asks `/sign-in-options`; `methods` has `google`, so it shows the button.
+2. The button asks `GET /login/google/start` → `{ url }`. A one-time `state`, the PKCE secret and a nonce wait in Redis for 10 minutes.
+3. The person signs in at Google, which sends them to `/auth/google?code=…&state=…`.
+4. That page posts `{ code, state }` to `POST /login/google`.
+5. Auth uses the state once, swaps the code for Google's ID token, and checks it: Google's signature (its published keys), issuer, audience (our client id), expiry and the nonce.
+6. Auth finds the account (below). A second step is asked exactly as after a password; otherwise the usual tokens.
+
+**One person, one account.** An email, or a verified phone number, belongs to one account, and every way in leads to it:
+
+| Google says | We have | Result |
+|---|---|---|
+| the same Google account as before | a linked account | signed in, even if the Gmail address changed (the link is Google's account id, `sub`) |
+| a verified email | an account with that email, its email proven | Google is linked to it; the password keeps working |
+| a verified email | an account signed up and **never activated** | activated with the sign-up roles, Google linked — and **the password is dropped**: whoever chose it never proved the email. The owner sets a new one from the profile |
+| a verified email | an account invited and not yet accepted | activated (its roles came with the invite), Google linked |
+| a verified email | nothing | a new account, activated, with the `AUTH_REGISTER_ROLES` roles; the `user` `create` hook fires as for sign-up |
+| a verified email | an account whose email was **changed on the profile** and not proven since | `409 EMAIL_NOT_PROVEN`. "Forgot password" once proves it, then Google links |
+| an email Google has **not** verified | — | `403 EMAIL_NOT_VERIFIED`; nothing made, nothing linked |
+| a verified email | an account already linked to another Google account | `409 OTHER_ACCOUNT_LINKED` |
+| anything | a deactivated account | `401 DEACTIVATED` |
+
+**Why "proven".** `users.emailProvenOn` is set when a link from the inbox is opened (activation, invite, reset) or Google vouches for the address, and cleared when the profile changes the email — a typed address proves nothing. An account an admin activated by hand has none until one of those happens. Google links to an existing account by email only when it is set. Without that rule, someone could type another person's Gmail onto their own account, or sign up with it and never activate, and the real owner's Google sign-in would land in an account the other person holds the password to.
+
+**One account per email in the database too**: migration `0019` adds a unique index on `users.normalizedEmail`. An install that already has duplicates starts anyway, with a notice naming the query that finds them, and the check in code still applies.
+
+**On the profile** (`/sign-in-ways`): whether there is a password, the linked Google account, the phone. A Google account sets a first password with `POST /set-password` (no old password; `409 HAS_PASSWORD` once one exists — then it is `/change-password`). Signing in with a password on an account that has none answers `401 NO_PASSWORD`, saying it signs in with Google. Unlinking Google is refused with `409 LAST_WAY_IN` when nothing else would let the person in (no password, no sign-in code turned on).
+
+**Who reaches the routes** (migration `0019`): the two Google routes are public; the three `account:*` ones go to every role that already opens its own profile, as `0015` did. The new `uiPages` row is `Google Sign In`.
+
+`@xeplr/ui-account` draws the button, the `/auth/google` page and "Ways you sign in". **Turn `google` on only with that version or newer.**
 
 ## Sessions and tokens
 
@@ -372,8 +411,10 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `GET /activate` | — | `?token=…&workflowKey=…` → `{ message, user }`; grants the `AUTH_REGISTER_ROLES` roles. An invite token is refused here (it would leave an account with no password) |
 | `GET /invite-preview` | — | `?token=…` → `{ email, name }` for an account not yet activated (a password set by a reset meanwhile does not matter) |
 | `POST /invite-accept` | — | `{ token, password, name? }` → sets the password and activates |
-| `POST /login` | — | `{ email, password, trustToken? }` → `{ accessToken, refreshToken, user, access }`, or `{ secondStep }` when a [second step](#other-ways-in-a-code-and-the-second-step) is asked; `403 METHOD_OFF` when `AUTH_LOGIN_METHODS` leaves out `password`; `401` wrong password or deactivated (an invited account with no password yet is a wrong password); `403 { error, code: 'NOT_ACTIVATED' }` not yet activated — check `code`, not the wording |
+| `POST /login` | — | `{ email, password, trustToken? }` → `{ accessToken, refreshToken, user, access }`, or `{ secondStep }` when a [second step](#other-ways-in-a-code-and-the-second-step) is asked; `403 METHOD_OFF` when `AUTH_LOGIN_METHODS` leaves out `password`; `401` wrong password or deactivated (an invited account with no password yet is a wrong password); `401 NO_PASSWORD` for an account that signs in with Google and has no password yet; `403 { error, code: 'NOT_ACTIVATED' }` not yet activated — check `code`, not the wording |
 | `GET /sign-in-options` | — | `{ methods, twoFactor, twoFactorMethods, trustDays }` — what the sign-in page offers |
+| `GET /login/google/start` | — | → `{ url }`, Google's sign-in page with a fresh one-time state ([Signing in with Google](#signing-in-with-google)); `403 METHOD_OFF` unless `AUTH_LOGIN_METHODS` has `google`; `503 GOOGLE_NOT_SET_UP` naming the missing setting |
+| `POST /login/google` | — | `{ code, state, trustToken? }` from the `/auth/google` page → tokens, or `{ secondStep }`; `401 SIGN_IN_EXPIRED` (state used, unknown or over 10 minutes), `502 GOOGLE_REFUSED` (Google refused the code, or its token did not check out), `403 EMAIL_NOT_VERIFIED`, `409 EMAIL_NOT_PROVEN` / `OTHER_ACCOUNT_LINKED`, `401 DEACTIVATED` |
 | `POST /login/code` | — | `{ email }` or `{ phoneNumber }` → `{ sent: true, message }`, **the same answer whether or not an account matches**; a code is sent only to a real, active, activated account (a phone only when verified). `403 METHOD_OFF` when that way is off; `429 TOO_MANY_CODES` |
 | `POST /login/code/verify` | — | `{ email \| phoneNumber, code, trustToken? }` → tokens, or `{ secondStep }`; `401 BAD_CODE` / `CODE_EXPIRED`, `429 TOO_MANY_TRIES` |
 | `POST /login/second-step/send` | — | `{ ticket, method: 'email' \| 'sms' }` → `{ sent, method, sentTo }` — "send me a code by email instead" |
@@ -388,6 +429,9 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `GET /profile` · `PUT /profile` | ✓ | `{ id, email, name, phoneNumber, phoneVerified, profilePicUrl, isActivated }`; PUT takes `name`, `phoneNumber`, `email` |
 | `POST /profile/avatar` | ✓ | multipart `avatar`, an image up to 2 MB; stores the file name only — serving `UPLOAD_DIR` is the app's job |
 | `POST /change-password` | ✓ | `{ oldPassword, newPassword }`; ends every session |
+| `GET /sign-in-ways` | ✓ | `{ methods, password, google: { email, linkedOn, lastUsedOn } \| null, phone: { number, verified } \| null }` — my ways in |
+| `POST /set-password` | ✓ | `{ newPassword }` — a first password for an account that came by Google; `409 HAS_PASSWORD` when it has one |
+| `DELETE /sign-in-ways/:provider` | ✓ | unlink Google (`google`); `404 NOT_LINKED`, `409 LAST_WAY_IN` when it is the only way in |
 | `POST /request-phone-otp` | ✓ | `{ phoneNumber? }` — needs an SMS provider registered with `@xeplr/utils`. The number is stored cleaned (`+91 98765-43210` → `+919876543210`); `409 PHONE_TAKEN` when another account has it verified |
 | `POST /verify-phone-otp` | ✓ | `{ code }` → `{ phoneVerified: true }`; `409 PHONE_TAKEN` if someone else verified it meanwhile |
 | `GET /two-factor` | ✓ | `{ mode, methods, method, authenticator, phoneNumber, phoneVerified, trustDays, signIn }` — my second step |
@@ -786,6 +830,15 @@ npm test          # node --test test/*.test.js
 - never asked twice for the same proof;
 - a trusted device, and an admin reset;
 - the settings refused by name, and text messages with no provider.
+
+`test/googleSignIn.test.js` runs Google sign-in over HTTP (local PostgreSQL and Redis, real mail; skipped without them). **Google itself is stood in for at one step**: a local server answers Google's token and signing-key endpoints with tokens signed by a key made in the test, because Google blocks automated sign-ins. Before a release, sign in once by hand against real Google. Everything on our side runs as in production. It covers:
+- turned off, and the missing setting named;
+- a new account, the same Google account after its Gmail address changed, an existing password account, one signed up and never activated (password dropped), one invited;
+- an email typed onto an account refused until a reset proves it, an unverified Google email, a deactivated account, a second Google account;
+- a state used twice, another sign-in's nonce, another client's audience, another issuer, a key Google does not publish;
+- PKCE and the client secret sent to Google;
+- a second step after Google; a first password; unlinking, and the last way in;
+- the unique email index, and an install with duplicate emails migrating anyway.
 
 `test/signUpFlow.test.js` runs the whole sign-up flow over HTTP against a local PostgreSQL and Redis, with real mail: nodemailer (the workspace dev dependency) talks SMTP to a small listener inside the test. It is skipped when any of the three is missing.
 
