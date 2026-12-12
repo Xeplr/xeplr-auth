@@ -95,11 +95,12 @@ await auth.service.invite({ email, name, invitedBy, inviterName, appName })  // 
 | `ticketService` | `issueTicket`, `consumeTicket` — single-use 30-second tickets for SSE / WebSocket |
 | `authHelper` | `configure`, `hashPassword`, `comparePassword`, `generateAccessToken`, `verifyToken`, `decodeVerified`, `generateId`, … |
 | `hooks` | `on(identifier, event, fn)`, `fire`, `setHooksEnabled` |
+| `sso` | [company SSO](#company-sso): `forCompany(companyId, { mapRequest, mapUser, beforeRegister, afterSignIn })` — a company's own code; `checkTenancy(fn)` — the app's workspace check; `forget(companyId?)` |
 | `licence` | `use({ modulesFor })`: which sold modules a user may use — see [Licensed modules](#licensed-modules) |
 | `seedSuperAdmin(knex, { email, password, name? })` | insert-if-absent super admin user + role mapping, for apps seeding from JS |
 | `configureWorkflowResume(fn)` | hand in `@xeplr-workflow/api`'s `resumeByKey`; activation with a `workflowKey` then resumes that workflow (best-effort) |
 | `requiredEnv` | the env names this package needs, for an app's `env.required.js`; `requiredEnv.activationLinkVar` names the activation-link variable in use |
-| `models` | Objection models: `User`, `Role`, `Api`, `UiPage`, `UiElement`, `Menu`, the five `*RolesMapping`, `UserTenantsMapping` |
+| `models` | Objection models: `User`, `Role`, `Api`, `UiPage`, `UiElement`, `Menu`, the five `*RolesMapping`, `UserTenantsMapping`, `UserLogin` |
 
 ## Environment
 
@@ -139,7 +140,8 @@ Everything in `requiredEnv`, plus a connection. `requiredEnv` includes the sign-
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | the session store |
 | `REDIS_PASSWORD` / `REDIS_DB` | none / `0` | read by `@xeplr/utils`' cache |
 | `UPLOAD_DIR` | `./uploads` | where avatar uploads are written |
-| `AUTH_LOGIN_METHODS` | `password` | the ways in, comma-separated: `password`, `email_otp` (a code by email instead of a password), `phone_otp` (a code by text to a **verified** mobile number) — [details](#other-ways-in-a-code-and-the-second-step) |
+| `AUTH_LOGIN_METHODS` | `password` | the ways in, comma-separated: `password`, `email_otp` (a code by email instead of a password), `phone_otp` (a code by text to a **verified** mobile number), `google` ([Sign in with Google](#signing-in-with-google)) — [details](#other-ways-in-a-code-and-the-second-step) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | **required when `AUTH_LOGIN_METHODS` has `google`**: the service refuses to start without them, naming the one missing. From the Google Cloud console (an OAuth client of type *Web application*) |
 | `AUTH_2FA` | `off` | the second step: `off`, `optional` (each person turns it on in their profile) or `required` (everyone; with nothing set up, an emailed code). `required` refuses to start when mail is known not to work |
 | `AUTH_2FA_METHODS` | `authenticator,email` | what a second step may use: `authenticator`, `email`, `sms`. **`email` is always offered**, listed or not — the way back in for someone who cannot open their app |
 | `AUTH_2FA_TRUST_DAYS` | `0` | "Trust this device" for this many days; `0` never offers it |
@@ -260,6 +262,8 @@ Auth's own migrations:
 | `0014_activation_routes` | rows for `resend-activation` (public) and `admin/users/:id/activate` (`users:edit` → Super Admin, Admin), plus three routes that shipped without one: `invite-preview` and `invite-accept` (public) and `sse-ticket` (`account:view` → every base role — before this it was open to anyone); the public `Resend Activation` and `Accept Invite` pages |
 | `0017_catalog_register` | the `POST /auth/api/catalog/register` row, public to the gate (the route checks its own catalog token) |
 | `0018_several_company_roles` | **a person may hold several roles in one company** (or workspace): one `userTenantsMapping` row per role held there, or one bare row for a member with no role. Replaces 0005's one-row-per-company rule. Code that counts people counts distinct users |
+| `0019_google_sign_in` | [Sign in with Google](#signing-in-with-google): `users.emailProvenOn` (filled from activation for accounts that activated themselves), `userLogins` (provider + subject → user), a unique index on `users.normalizedEmail` (left out, with a notice, when duplicates exist), the five new routes with their role mappings, the `Google Sign In` page |
+| `0020_company_sso` | [Company SSO](#company-sso): `ssoKeys` (hashed, per company), `ssoCalls` (the record), the `sso/*` routes (public: the key is checked in the handler) and the `sso:manage` admin routes, mapped to every role that can activate a person by hand plus Super Admin and Admin |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -310,6 +314,94 @@ Off unless turned on: with none of the settings below, signing in is email and p
 - This covers each app's own roles (BI's CompanyAdmin, Creator, Viewer) without a migration in the app.
 
 `@xeplr/ui-account` 1.6 draws all of this on its sign-in and profile pages. **Turn `AUTH_2FA` on only with that version or newer**, because an older sign-in page does not know what to do with `{ secondStep }`.
+
+## Signing in with Google
+
+`AUTH_LOGIN_METHODS=password,google`, plus `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Standard OpenID Connect: the code flow with PKCE (`lib/google.js`). It ends in the same tokens and session as a password, so `/verify`, every app's gate and the access catalog work unchanged.
+
+**Where Google sends people back is not a setting.** It is the UI's `/auth/google` page, on the site the activation link points at (`AUTH_ACTIVATION_URL`): `https://app.example.com/auth/activate` → `https://app.example.com/auth/google`. Register that address with Google as an *Authorised redirect URI*; the startup banner prints it (`google returns to`). Without `AUTH_ACTIVATION_URL` the service refuses to start with `google` on.
+
+1. The sign-in page asks `/sign-in-options`; `methods` has `google`, so it shows the button.
+2. The button asks `GET /login/google/start` → `{ url }`. A one-time `state`, the PKCE secret and a nonce wait in Redis for 10 minutes.
+3. The person signs in at Google, which sends them to `/auth/google?code=…&state=…`.
+4. That page posts `{ code, state }` to `POST /login/google`.
+5. Auth uses the state once, swaps the code for Google's ID token, and checks it: Google's signature (its published keys), issuer, audience (our client id), expiry and the nonce.
+6. Auth finds the account (below). A second step is asked exactly as after a password; otherwise the usual tokens.
+
+**One person, one account.** An email, or a verified phone number, belongs to one account, and every way in leads to it:
+
+| Google says | We have | Result |
+|---|---|---|
+| the same Google account as before | a linked account | signed in, even if the Gmail address changed (the link is Google's account id, `sub`) |
+| a verified email | an account with that email, its email proven | Google is linked to it; the password keeps working |
+| a verified email | an account signed up and **never activated** | activated with the sign-up roles, Google linked — and **the password is dropped**: whoever chose it never proved the email. The owner sets a new one from the profile |
+| a verified email | an account invited and not yet accepted | activated (its roles came with the invite), Google linked |
+| a verified email | nothing | a new account, activated, with the `AUTH_REGISTER_ROLES` roles; the `user` `create` hook fires as for sign-up |
+| a verified email | an account whose email was **changed on the profile** and not proven since | `409 EMAIL_NOT_PROVEN`. "Forgot password" once proves it, then Google links |
+| an email Google has **not** verified | — | `403 EMAIL_NOT_VERIFIED`; nothing made, nothing linked |
+| a verified email | an account already linked to another Google account | `409 OTHER_ACCOUNT_LINKED` |
+| anything | a deactivated account | `401 DEACTIVATED` |
+
+**Why "proven".** `users.emailProvenOn` is set when a link from the inbox is opened (activation, invite, reset) or Google vouches for the address, and cleared when the profile changes the email — a typed address proves nothing. An account an admin activated by hand has none until one of those happens. Google links to an existing account by email only when it is set. Without that rule, someone could type another person's Gmail onto their own account, or sign up with it and never activate, and the real owner's Google sign-in would land in an account the other person holds the password to.
+
+**One account per email in the database too**: migration `0019` adds a unique index on `users.normalizedEmail`. An install that already has duplicates starts anyway, with a notice naming the query that finds them, and the check in code still applies.
+
+**On the profile** (`/sign-in-ways`): whether there is a password, the linked Google account, the phone. A Google account sets a first password with `POST /set-password` (no old password; `409 HAS_PASSWORD` once one exists — then it is `/change-password`). Signing in with a password on an account that has none answers `401 NO_PASSWORD`, saying it signs in with Google. Unlinking Google is refused with `409 LAST_WAY_IN` when nothing else would let the person in (no password, no sign-in code turned on).
+
+**Who reaches the routes** (migration `0019`): the two Google routes are public; the three `account:*` ones go to every role that already opens its own profile, as `0015` did. The new `uiPages` row is `Google Sign In`.
+
+`@xeplr/ui-account` draws the button, the `/auth/google` page and "Ways you sign in". **Turn `google` on only with that version or newer.**
+
+## Company SSO
+
+A company's own system — its HR system, its intranet — manages that company's people over an API, server to server, with a **key that belongs to the company** (`lib/sso.js`, routes `lib/ssoRouter.js`). No setting turns it on: a company has it once its admin makes a key.
+
+**The key is the company.** Every call is held to the key's company (`mtId1`); nothing in a request can name another — an `mtId1` or `companyId` in the body is dropped. One company's key cannot see, change or sign in another company's people.
+
+**Keys.** The company's admin makes them (`POST /admin/sso/keys { name }`): `xsso_…`, **shown once**; only a SHA-256 hash is kept. Two live keys per company, so one can be swapped for the next without a gap; a revoked key is refused at once (`401 SSO_KEY_INVALID`). The company's system sends it as `x-xeplr-sso-key`. A person's token is not a key.
+
+| # | the company's system calls | body / answer |
+|---|---|---|
+| 7a | `POST /sso/users` | `{ externalId, email?, phone?, name?, mtId2?, mtId3?, mtId4?, roles?: ['Viewer', …] }` → `201 { user, created: true }`, or `200` the same person again. A new account is **activated**, has **no password** and gets the sign-up roles (`AUTH_REGISTER_ROLES`, as sign-up and Google do; unset → `503 REGISTER_ROLES_NOT_SET`), plus `roles` in the company and a membership of each workspace named. No email → an address that can never receive mail (`<id>@<company>.sso.invalid`). |
+| 7b | `POST /sso/sign-in` | `{ login }` — their id for the person, an email, or a phone number → `{ ticket, url, expiresIn: 60 }`. Send the browser to `url` (the UI's `/auth/sso`, on the activation page's site); it redeems the ticket once with `POST /sso/redeem`. Tokens never pass through the company's system. |
+| 7c | `GET /sso/users/:externalId` | `{ user, memberships: [{ level: 'company' \| 'mtId2' …, value, role }] }` — this company's only |
+| 7d | (the person) `POST /logout` | unchanged: signs out this session |
+| 7e | `POST /sso/users/:externalId/roles` | `{ role, mtId2?…mtId4? }` → in the deepest workspace named, else the company |
+| 7f | `DELETE /sso/users/:externalId/roles/:role` | `?mtId2=…` the same way; the membership stays, with no role, when it was the only one there; `404 ROLE_NOT_HELD` |
+| 7g | `POST /sso/users/:externalId/sign-out` | ends every session the person has |
+
+**One person, one account — never someone else's.** A registration with the email or verified number of an account **already in the company** links that account. An account that is **not** a member is refused (`409 ACCOUNT_ELSEWHERE`): otherwise a company's key could take over anyone on the install by naming their email. Invite them to the company first. The company's word on an email does not prove it here (`emailProvenOn` stays empty), so Google sign-in to that account waits until the person proves it (a reset link).
+
+**Roles**: the company's own and generic ones, by name in any case; never a system role (`403 SYSTEM_SCOPE`), never another company's (`404 ROLE_NOT_FOUND`). Held on `userTenantsMapping`, exactly as a role given by the company's admin.
+
+**Workspaces.** `mtId2`–`mtId4` are the app's ids, and auth cannot tell which company a workspace belongs to. Memberships made here are stamped with the key's company; an app that can tell registers a check, and a workspace it refuses is `403 NOT_A_MEMBER`:
+
+```js
+require('@xeplr/auth').sso.checkTenancy(async function (companyId, level, value) { return belongsTo(companyId, value); });
+```
+
+Without it the ids are taken as given — the app's data stays apart anyway, keyed by company and workspace together.
+
+**A company's own code.** Written for one company, plugged in by the host app at start-up — **never in this package, which is public**:
+
+```js
+require('@xeplr/auth').sso.forCompany('<companyId>', {
+  mapRequest: async (operation, body, ctx) => ({ ...body, mtId2: regionToWorkspace(body.region) }),  // their shape → ours
+  mapUser: (user, ctx) => ({ ...user, employeeNo: user.externalId }),                                 // ours → theirs
+  beforeRegister: async (person, ctx) => { if (isTemp(person)) throw new Error('No accounts for temporary staff') },
+  afterSignIn: async (user, ctx) => {}
+});
+```
+
+It runs after the key is checked and can never change the company: `mtId1` is set again after `mapRequest`. A throw refuses the call with its message (`400 REFUSED_BY_COMPANY`, or the `status`/`code` it carries). An unknown hook name is refused when registered.
+
+**Signing in** with the ticket is a first step like any other: a second step is asked exactly as after a password. The ticket lives 60 seconds and is used once. Only a member of the company, active and activated, gets one.
+
+**The record.** Every call made with a key is written to `ssoCalls` — key, operation, person, status, code — refusals included; a call with no valid key records nothing. `GET /admin/sso/calls` shows the company's, latest first.
+
+**Who manages keys** (migration `0020`, group `sso:manage`): every role that can already activate a person by hand — auth's Admin and an app's company admin role (BI's CompanyAdmin) — plus Super Admin and Admin by name. A company's admin acts only in their own company (`reachOf`); the Super Admin in the company the request names. The `sso/*` routes are public in the catalog: they take no person's token, and the key is checked in the handler.
+
+**Not built yet:** the UI — the admin screen for keys and calls, and the `/auth/sso` page that redeems the ticket — comes with `@xeplr/ui-account`. Until then a company's system can be set up and tested with the API alone.
 
 ## Sessions and tokens
 
@@ -372,8 +464,10 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `GET /activate` | — | `?token=…&workflowKey=…` → `{ message, user }`; grants the `AUTH_REGISTER_ROLES` roles. An invite token is refused here (it would leave an account with no password) |
 | `GET /invite-preview` | — | `?token=…` → `{ email, name }` for an account not yet activated (a password set by a reset meanwhile does not matter) |
 | `POST /invite-accept` | — | `{ token, password, name? }` → sets the password and activates |
-| `POST /login` | — | `{ email, password, trustToken? }` → `{ accessToken, refreshToken, user, access }`, or `{ secondStep }` when a [second step](#other-ways-in-a-code-and-the-second-step) is asked; `403 METHOD_OFF` when `AUTH_LOGIN_METHODS` leaves out `password`; `401` wrong password or deactivated (an invited account with no password yet is a wrong password); `403 { error, code: 'NOT_ACTIVATED' }` not yet activated — check `code`, not the wording |
+| `POST /login` | — | `{ email, password, trustToken? }` → `{ accessToken, refreshToken, user, access }`, or `{ secondStep }` when a [second step](#other-ways-in-a-code-and-the-second-step) is asked; `403 METHOD_OFF` when `AUTH_LOGIN_METHODS` leaves out `password`; `401` wrong password or deactivated (an invited account with no password yet is a wrong password); `401 NO_PASSWORD` for an account that signs in with Google and has no password yet; `403 { error, code: 'NOT_ACTIVATED' }` not yet activated — check `code`, not the wording |
 | `GET /sign-in-options` | — | `{ methods, twoFactor, twoFactorMethods, trustDays }` — what the sign-in page offers |
+| `GET /login/google/start` | — | → `{ url }`, Google's sign-in page with a fresh one-time state ([Signing in with Google](#signing-in-with-google)); `403 METHOD_OFF` unless `AUTH_LOGIN_METHODS` has `google`; `503 GOOGLE_NOT_SET_UP` naming the missing setting |
+| `POST /login/google` | — | `{ code, state, trustToken? }` from the `/auth/google` page → tokens, or `{ secondStep }`; `401 SIGN_IN_EXPIRED` (state used, unknown or over 10 minutes), `502 GOOGLE_REFUSED` (Google refused the code, or its token did not check out), `403 EMAIL_NOT_VERIFIED`, `409 EMAIL_NOT_PROVEN` / `OTHER_ACCOUNT_LINKED`, `401 DEACTIVATED` |
 | `POST /login/code` | — | `{ email }` or `{ phoneNumber }` → `{ sent: true, message }`, **the same answer whether or not an account matches**; a code is sent only to a real, active, activated account (a phone only when verified). `403 METHOD_OFF` when that way is off; `429 TOO_MANY_CODES` |
 | `POST /login/code/verify` | — | `{ email \| phoneNumber, code, trustToken? }` → tokens, or `{ secondStep }`; `401 BAD_CODE` / `CODE_EXPIRED`, `429 TOO_MANY_TRIES` |
 | `POST /login/second-step/send` | — | `{ ticket, method: 'email' \| 'sms' }` → `{ sent, method, sentTo }` — "send me a code by email instead" |
@@ -388,6 +482,9 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `GET /profile` · `PUT /profile` | ✓ | `{ id, email, name, phoneNumber, phoneVerified, profilePicUrl, isActivated }`; PUT takes `name`, `phoneNumber`, `email` |
 | `POST /profile/avatar` | ✓ | multipart `avatar`, an image up to 2 MB; stores the file name only — serving `UPLOAD_DIR` is the app's job |
 | `POST /change-password` | ✓ | `{ oldPassword, newPassword }`; ends every session |
+| `GET /sign-in-ways` | ✓ | `{ methods, password, google: { email, linkedOn, lastUsedOn } \| null, phone: { number, verified } \| null }` — my ways in |
+| `POST /set-password` | ✓ | `{ newPassword }` — a first password for an account that came by Google; `409 HAS_PASSWORD` when it has one |
+| `DELETE /sign-in-ways/:provider` | ✓ | unlink Google (`google`); `404 NOT_LINKED`, `409 LAST_WAY_IN` when it is the only way in |
 | `POST /request-phone-otp` | ✓ | `{ phoneNumber? }` — needs an SMS provider registered with `@xeplr/utils`. The number is stored cleaned (`+91 98765-43210` → `+919876543210`); `409 PHONE_TAKEN` when another account has it verified |
 | `POST /verify-phone-otp` | ✓ | `{ code }` → `{ phoneVerified: true }`; `409 PHONE_TAKEN` if someone else verified it meanwhile |
 | `GET /two-factor` | ✓ | `{ mode, methods, method, authenticator, phoneNumber, phoneVerified, trustDays, signIn }` — my second step |
@@ -414,6 +511,8 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 |---|---|
 | `GET /users` | users with their roles, `isActivated`, `twoFactorMethod`, `hasAuthenticator`, and `invitePending` (invited, no password set yet — they activate by accepting the invite). A company's admin: its members only, roles marked `heldIn` |
 | `POST /users/:id/two-factor/reset` | `users:edit` — clears someone's second step (method and authenticator); every device they trusted asks again. For a person who lost their phone |
+| `GET /sso/keys` · `POST /sso/keys` · `DELETE /sso/keys/:id` | `sso:manage` — the company's [SSO](#company-sso) keys: list (no key, no hash), make `{ name }` → `201 { id, name, key, keyPrefix }` (the key shown once; `409 TOO_MANY_KEYS` past two live), revoke (`404 KEY_NOT_FOUND` for another company's) |
+| `GET /sso/calls` | `sso:manage` — `{ calls }`, the company's latest calls made with its keys (`?limit`, at most 500) |
 | `POST /users/:id/activate` | `users:edit` — activates an account without its emailed link and grants the `AUTH_REGISTER_ROLES` roles; `409` if already activated or invited without a password yet |
 | `GET /roles` | `[{ id, name, scope, mtId1 }]`: the current company's roles and the generic ones; system roles only for Super Admin |
 | `GET /access-items` | `{ apis, pages, elements, menus }`, each with its roles |
@@ -786,6 +885,17 @@ npm test          # node --test test/*.test.js
 - never asked twice for the same proof;
 - a trusted device, and an admin reset;
 - the settings refused by name, and text messages with no provider.
+
+`test/companySso.test.js` runs company SSO over HTTP with two companies (local PostgreSQL and Redis, real tokens and sessions, real mail for the second step; skipped without them): who manages keys; keys shown once, two live at most, revoked for good, another company's out of reach; no key, a wrong one or a person's token refused; register, again, with no email, linking a member, refusing an account elsewhere, refusing without `AUTH_REGISTER_ROLES`; roles — system, another company's, a workspace's, taken away; one company's key against the other's people, and a body naming another company; tickets by id, email and number, used once, a second step after one; sign out everywhere; a company's own code mapping, refusing and never changing the company; an app's workspace check; the record of calls.
+
+`test/googleSignIn.test.js` runs Google sign-in over HTTP (local PostgreSQL and Redis, real mail; skipped without them). **Google itself is stood in for at one step**: a local server answers Google's token and signing-key endpoints with tokens signed by a key made in the test, because Google blocks automated sign-ins. Before a release, sign in once by hand against real Google. Everything on our side runs as in production. It covers:
+- turned off, and the missing setting named;
+- a new account, the same Google account after its Gmail address changed, an existing password account, one signed up and never activated (password dropped), one invited;
+- an email typed onto an account refused until a reset proves it, an unverified Google email, a deactivated account, a second Google account;
+- a state used twice, another sign-in's nonce, another client's audience, another issuer, a key Google does not publish;
+- PKCE and the client secret sent to Google;
+- a second step after Google; a first password; unlinking, and the last way in;
+- the unique email index, and an install with duplicate emails migrating anyway.
 
 `test/signUpFlow.test.js` runs the whole sign-up flow over HTTP against a local PostgreSQL and Redis, with real mail: nodemailer (the workspace dev dependency) talks SMTP to a small listener inside the test. It is skipped when any of the three is missing.
 

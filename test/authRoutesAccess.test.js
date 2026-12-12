@@ -62,11 +62,11 @@ before(async function() {
   await admin.raw('DROP DATABASE IF EXISTS ??', [DB]);
   await admin.raw('CREATE DATABASE ??', [DB]);
   knex = knexLib({ client: 'pg', connection: { database: DB } });
-  for (var f of ['0001_extensions.sql', '0002_users.sql', '0003_catalog_tables.sql', '0004_role_mappings.sql',
-                 '0005_user_tenants_mapping.sql', '0006_seed_catalog.sql', '0007_license_module.sql',
-                 '0009_menu_labels.sql', '0010_system_scope.sql', '0011_verify_api.sql', '0012_default_role_access.sql', '0013_mapping_state.sql',
-                 '0014_activation_routes.sql', '0015_otp_two_factor.sql', '0016_catalog_complete.sql',
-                 '0017_catalog_register.sql']) {
+  // Every migration this package ships (0008 seeds a Super Admin account from
+  // env and is not needed here), so a new one's routes are checked as written.
+  var files = fs.readdirSync(path.join(__dirname, '..', 'migrations'))
+    .filter(function(f) { return /\.sql$/.test(f) && f !== '0008_super_admin.sql'; }).sort();
+  for (var f of files) {
     await migrate(f);
   }
   BaseModel.knex(knex);
