@@ -8,7 +8,7 @@ in-process (`init()` + routers, or `attach()` for models). Used by BI, suite wor
 monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 
 ## Where things are
-- `index.js` — `init()`, `start()` (createApp with `auth: false`, mounts `/auth/api` + `/auth/api/admin`), `boot()` (env-driven: redis probe → `sqlMigrator.up` with `migrationsFor('auth')` → email → `signInSteps.checkSettings()` → `start()` → `banner()`), `attach()` (unbound conn + `model()` + `internalTokenFor()`), `requiredEnv`
+- `index.js` — `init()`, `start()` (createApp with `auth: false`, mounts `/auth/api` + `/auth/api/admin`), `boot()` (env-driven: redis probe → `sqlMigrator.up` with `migrationsFor('auth')` → `clearAllAccess()` when any ran → email → `signInSteps.checkSettings()` → `start()` → `banner()`), `attach()` (unbound conn + `model()` + `internalTokenFor()`), `requiredEnv`
 - `lib/authRouter.js` → `createAuthRouter()` — public: register, resend-activation, activate, invite-preview/accept, login (+ `/login/code*`, `/login/second-step/*`, `/login/google/start`, `/login/google`), sign-in-options, forgot/reset-password, refresh, logout. Gated by `signedInAndAllowed` (= authMiddleware + accessGate): me, profile, avatar, change-password, sign-in-ways, set-password, phone OTP, two-factor, sse-ticket. `/verify` (authMiddleware only); `/catalog/register` (catalog token only → `lib/catalogRegister.js`)
 - `lib/adminRouter.js` → `createAdminRouter()` — `authMiddleware` → `systemScopeGuard()` → `accessGate()` on all; users, roles, access-items, user-role, access-role, module-role/states, `master/*` CRUD, menu-items, `master/apis/scope`; `requireSuperAdmin()`, `refuseSystemRole()`
 - `lib/authMiddleware.js` (token → `req.user`, sliding refresh) + `lib/tokenDecision.js → decide()` (pure)
@@ -52,7 +52,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - Admin routes act on install-wide rows (catalog, role mappings, accounts). Anyone but the Super Admin (multi-tenant) is held to the company in `AUTH_TENANT_HEADER` by `adminRouter.js` `reachOf()`: member + route held IN that company, checked in the handler (the gate's company comes from `x-verify-tenant`, which the caller sends). Users = members; roles given on `userTenantsMapping`; grants only for the company's own roles; catalog edits Super Admin only. A new admin route that writes MUST call `reachOf`/`installWideOnly`/`refuseOtherRolesGrants` (`test/companyAdminScope.test.js`).
 - Migration ledger is keyed by filename across all `XEPLR_AUTH_MIGRATIONS` dirs — app files must have distinct names. `${VAR}` in SQL is substituted from env.
 - `REDIS_PREFIX` is required and must not be the shared `xeplr:`; `boot()` refuses to start without Redis.
-- Access is cached in Redis (5 min user, 10 min rules): after changing mappings call `clearUserAccess()`/`clearAllAccess()`.
+- Access is cached in Redis (5 min user, 10 min rules): after changing mappings call `clearUserAccess()`/`clearAllAccess()`. `boot()` does it after running migrations (Redis outlives a restart).
 - `/auth/api/admin` role routes keep `requireSuperAdmin` as a second line even though `systemScopeGuard` covers them.
 - `AUTH_DB_NAME` falls back to `'auth'` in `init()`/`boot()`/`attach()` (it is in `requiredEnv`, so `checkEnv` catches it if spread).
 - `attach()` uses `bind: false`; don't bind auth models globally in a host app.

@@ -209,6 +209,11 @@ async function boot() {
   console.log(migrationResult.migrations.length
     ? '[xeplr-auth] ran ' + migrationResult.migrations.length + ' migrations'
     : '[xeplr-auth] migrations up to date');
+  // A migration that maps a role to an API or a menu changes what the gate
+  // answers, but the gate's answers are cached in Redis (accessService, up to
+  // 10 minutes) and Redis outlives this restart: without this, the new right
+  // would be refused until the cache ran out.
+  if (migrationResult.migrations.length) await require('./lib/accessService').clearAllAccess();
 
   // Configure email (via @xeplr/utils, the engine auth uses) + activation links.
   require('@xeplr/utils').configureFromEnv();
