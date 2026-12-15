@@ -137,6 +137,8 @@ Everything in `requiredEnv`, plus a connection. `requiredEnv` includes the sign-
 | `AUTH_MAX_SESSIONS_PER_USER` | `5` | concurrent sessions; the oldest are evicted |
 | `AUTH_RESET_TOKEN_EXPIRY_MINUTES` | `30` | password reset link lifetime |
 | `AUTH_ENABLE_HOOKS` | on | `false` turns every hook off |
+| `AUTH_SIGNUP_APPROVAL` | `off` | `on` (or `true`/`yes`/`1`): a **waitlist** — someone who signs themselves up waits for the Super Admin before they can use anything. See [Sign-up approval](#sign-up-approval-a-waitlist) |
+| `AUTH_SIGNUP_APPROVAL_NOTIFY` | — | comma-separated emails told of each new request (when the account is activated); with none, only the `user` `approval-requested` hook fires |
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | the session store |
 | `REDIS_PASSWORD` / `REDIS_DB` | none / `0` | read by `@xeplr/utils`' cache |
 | `UPLOAD_DIR` | `./uploads` | where avatar uploads are written |
@@ -265,6 +267,7 @@ Auth's own migrations:
 | `0019_google_sign_in` | [Sign in with Google](#signing-in-with-google): `users.emailProvenOn` (filled from activation for accounts that activated themselves), `userLogins` (provider + subject → user), a unique index on `users.normalizedEmail` (left out, with a notice, when duplicates exist), the five new routes with their role mappings, the `Google Sign In` page |
 | `0020_company_sso` | [Company SSO](#company-sso): `ssoKeys` (hashed, per company), `ssoCalls` (the record), the `sso/*` routes (public: the key is checked in the handler) and the `sso:manage` admin routes, mapped to every role that can activate a person by hand plus Super Admin and Admin |
 | `0021_members_routes` | the `members` admin routes (add a person to the company and its workspaces, see where they belong, take them out), mapped to Super Admin and Admin; an app maps its own admin role |
+| `0022_signup_approval` | sign-up approval: `users.approvalState` (`pending` \| `approved` \| `declined`; NULL = never asked, i.e. in — every account from before), `approvalRequestedOn`, `approvalDecidedOn`, `approvalDecidedBy`, `approvalNote`; the three `access-requests` admin routes, system scope and locked |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -404,6 +407,19 @@ It runs after the key is checked and can never change the company: `mtId1` is se
 
 **Not built yet:** the UI — the admin screen for keys and calls, and the `/auth/sso` page that redeems the ticket — comes with `@xeplr/ui-account`. Until then a company's system can be set up and tested with the API alone.
 
+## Sign-up approval (a waitlist)
+
+For an app open to the public: anyone may sign up and sign in once, but **nobody uses the app until the Super Admin lets them in**. Set `AUTH_SIGNUP_APPROVAL=on` (`lib/approval.js`).
+
+1. **Sign-up** — `POST /register`, or Google with no account yet — makes the account with `approvalState = 'pending'`. It activates by its emailed link and signs in as any account.
+2. **The request is real at activation** (the email is proven): the addresses in `AUTH_SIGNUP_APPROVAL_NOTIFY` are emailed, and the `user` `approval-requested` hook fires.
+3. **While it waits**, sign-in answers `approval: { state: 'pending', requestedOn, message }` beside the tokens, and `GET /me` the same, with an empty `access` (`held: true`). **Every other request is refused** — `GET /verify` for any app, auth's own routes, an in-process `accessMiddleware()` — with `403 { code: 'AWAITING_APPROVAL', error: 'Your request to use this app has been received. You can use it once an administrator approves it — we will email you.' }`. The check comes before the catalog, so a route with no catalog row (open to everyone else) is refused too. Still allowed: the person's own account — `/me`, the profile and avatar, their password, sign-in ways, phone and second step.
+4. **The Super Admin** lists requests (`GET /admin/access-requests`) and approves or declines each (`POST /admin/access-requests/:userId/approve|decline`, optional `note`). Approved: in from the next request — the cached answer is cleared — and emailed "Your request is approved". Declined: refused with `ACCESS_DECLINED` and `approval.state = 'declined'`; nobody is emailed; approving later still works.
+
+**Never held:** every account that existed before `0022` (NULL), anyone invited (`POST /admin/users/invite`, members), anyone a company's own sign-in system made (company SSO), and every account whenever the setting is off — turning it off lets the waiting in at once; it never strands them.
+
+An app shows `approval.message` (from sign-in or `/me`) instead of itself while `approval` is not null, and offers the Super Admin the list.
+
 ## Sessions and tokens
 
 A session is one login on one device: a JWT **access token** (claims `id`, `email`, `name`, `roles`) and a random **refresh token**, both recorded in Redis.
@@ -532,6 +548,9 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `POST /menu-items` | Super Admin — `{ items: [{ name, label, sortOrder, isHidden }] }` |
 | `POST /menu-items/add` | Super Admin — `{ name, label, isPublic? }` |
 | `POST /menu-items/remove` | Super Admin — `{ name }` |
+| `GET /access-requests` | Super Admin — `?state=pending` (default) \| `declined` \| `approved` \| `all` → `{ required, state, requests: [{ id, email, name, state, requestedOn, decidedOn, decidedBy, note, activated }], counts: { pending, declined, approved } }`, newest first, at most 500. [Sign-up approval](#sign-up-approval-a-waitlist) |
+| `POST /access-requests/:userId/approve` | Super Admin — `{ note? }` → `{ message, user, emailed }`: in from their next request, and emailed. `404` no such user, `409 NOT_A_REQUEST` (never asked) or `ALREADY_DECIDED` |
+| `POST /access-requests/:userId/decline` | Super Admin — `{ note? }` → `{ message, user }`: refused with `ACCESS_DECLINED`; nobody is emailed; approving later still works |
 
 ## The access object
 
@@ -681,6 +700,7 @@ The gate answers one of four states, not true/false. Only `enabled` goes through
 | `disabled` | shown, greyed out, not usable | `403 { code: 'DISABLED' }` |
 | `hidden` | not shown | `403 { code: 'HIDDEN' }` |
 | `unlicensed` | not shown: the API's module is not in the user's licence | `403 { code: 'UNLICENSED' }` |
+| `awaiting` / `declined` | the person signed themselves up and waits for approval, or was declined ([Sign-up approval](#sign-up-approval-a-waitlist)) — for every request but their own account, a route with no catalog row too | `403 { code: 'AWAITING_APPROVAL' }` / `{ code: 'ACCESS_DECLINED' }`, with a sentence to show |
 
 Anything else is refused as well: a state the gate does not know never lets a request through.
 
@@ -866,7 +886,7 @@ One handler per identifier and event — registering again replaces it. A handle
 
 | identifier | events |
 |---|---|
-| `user` | `create` (register, invite), `update` (activate, invite accepted, password and profile changes), `login` |
+| `user` | `create` (register, invite), `update` (activate, invite accepted, password and profile changes, approved or declined), `login`, `approval-requested` (a sign-up waiting for approval is activated) |
 | `roles` | `create`, `update`, `delete` |
 | `apis`, `pages`, `elements`, `menus` | `create`, `update`, `delete` — the `master` routes |
 | `userRolesMapping` | `create`, `delete` |
@@ -875,6 +895,8 @@ One handler per identifier and event — registering again replaces it. A handle
 Hooks run in the process that did the work — register them in the same script that calls `boot()`, not in your API process.
 
 ## Tests
+
+`test/signupApproval.test.js` runs the waitlist over HTTP (local PostgreSQL and Redis, real mail; skipped without them): the setting's values; a sign-up waits — signs in, told so, its own account only, `/verify` and auth's own gate refuse, a route with no catalog row too; the owner told once, the name escaped; the Super Admin's list, approve (emailed, in at once on the same token, who decided), decline (no mail, `ACCESS_DECLINED`, the note kept to 500, approve later); only the Super Admin decides; never held — an invite, everyone while off, a sign-up while off; Google with no account; an app running auth in-process.
 
 ```sh
 npm test          # node --test test/*.test.js
