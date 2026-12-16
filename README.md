@@ -579,7 +579,7 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 | `access:public` — public apis, pages, menus | 10 min | `access-role`, `module-role`, any delete, any `menu-items` change |
 | `access:api:<name>` — one API's rule | 10 min | the same |
 
-Menu-item changes clear every cached access object, so the `/me` the UI asks for next already carries them. Other catalog changes clear only the shared rules; another user's own access object can lag by up to 5 minutes.
+Menu-item changes clear every cached access object, so the `/me` the UI asks for next already carries them. Starting the service (`boot()`) clears the rules and every access object too, whenever it ran a migration — Redis outlives a restart, so an app migration that maps a role to an API takes effect at once rather than up to 10 minutes later. Other catalog changes clear only the shared rules; another user's own access object can lag by up to 5 minutes.
 
 ## Menu keys and labels
 
