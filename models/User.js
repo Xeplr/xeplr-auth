@@ -43,7 +43,12 @@ class User extends BaseModel {
         twoFactorMethod: { type: ['string', 'null'], maxLength: 20 },
         totpSecret: { type: ['string', 'null'], maxLength: 500 },
         twoFactorChangedOn: { type: ['string', 'null'] },
-        emailProvenOn: { type: ['string', 'null'] }
+        emailProvenOn: { type: ['string', 'null'] },
+        approvalState: { type: ['string', 'null'], enum: ['pending', 'approved', 'declined', null] },
+        approvalRequestedOn: { type: ['string', 'null'] },
+        approvalDecidedOn: { type: ['string', 'null'] },
+        approvalDecidedBy: { type: ['string', 'null'], maxLength: 25 },
+        approvalNote: { type: ['string', 'null'], maxLength: 500 }
       }
     };
   }

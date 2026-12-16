@@ -24,8 +24,9 @@ monitor, x-doit, the CLI app template. UI is `@xeplr/ui-account`.
 - `lib/sso.js` — company SSO model: keys (`makeKey`/`revokeKey`/`readKey`, SHA-256, 2 live), `register` (link only a member: ACCOUNT_ELSEWHERE), `getUser`, `giveRole`/`takeRole` (`ensureMembership` on userTenantsMapping, stamped mtId1), `signOutEverywhere`, `signIn` (ticket in Redis 60 s) / `redeem` (GETDEL → `afterFirstStep`), `forCompany()` hooks + `mapRequest()` (drops mtId1/companyId), `checkTenancy()`, `recordCall`/`listCalls`
 - `lib/ssoRouter.js` — `/auth/api/sso/*` for the company's system: `withKey(operation, run)` = key → mapRequest → run → answer, recorded on `finish`; `/sso/redeem` lives in authRouter (uses `sendStepError`); key admin routes `/sso/keys`, `/sso/calls` in adminRouter (`ssoCompany()` → reachOf)
 - `lib/signInSteps.js` — `AUTH_LOGIN_METHODS` / `AUTH_2FA*` settings, emailed/SMS codes, authenticator, trusted devices
+- `lib/approval.js` — sign-up approval (a waitlist, `AUTH_SIGNUP_APPROVAL`): `stateForSignUp()` (register + Google's new account), `heldState()` (cached as `access:user:<id>:approval`, read first in `accessService.requestApiState` and `getUserAccess`), `isSelfRequest()` (`SELF`: the person's own account), `refusalFor()` (`AWAITING_APPROVAL`/`ACCESS_DECLINED`), `summaryOf()` (`/me` + sign-in `approval`), `requested()` (at activation: `AUTH_SIGNUP_APPROVAL_NOTIFY` + hook), `list`/`approve` (emailed)/`decline`; routes `/admin/access-requests*` (Super Admin, system, 0022)
 - `lib/menuService.js` (menu key/label/order), `lib/licence.js` (`use()`, `modulesFor()`, `allows()`), `lib/userRoles.js` (`grantRoles()`, `AUTH_REGISTER_ROLES`), `lib/hooks.js` (`on/fire`), `lib/ticketService.js` (SSE tickets, GETDEL), `lib/internalToken.js` (server-made tokens, library only; `createCatalogToken()` = no user, scope `catalog:register`, refused by authMiddleware), `lib/seed.js`
-- `models/` — Objection models for every table (`UserLogin` = `userLogins`); `migrations/0001…0020_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
+- `models/` — Objection models for every table (`UserLogin` = `userLogins`); `migrations/0001…0022_*.sql` (README → Migrations lists each); `bin/migrate.js` (`xeplr-auth-migrate up|status`), `bin/server.js`
 - `_archived-js-migrations/`, `tests/` — old; not shipped / not run
 
 ## Flow
@@ -39,6 +40,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - How a request maps to a catalog row → `lib/apiMatch.js` (`:params`; a last `*` = the rest of the path, any depth)
 - Token lifetime / sliding → `lib/tokenDecision.js`, `lib/sessionService.js`
 - Sign-in methods / 2FA → `lib/signInSteps.js`; emails + links → `lib/authService.js`
+- Who waits for approval, what they may still reach, the approval mail → `lib/approval.js` (a new way to make an account by itself → `approvalState: approval.stateForSignUp()` + `approval.requested()`)
 - Which account an outside sign-in opens (link / make / refuse) → `authService.linkByEmail()`; Google's checks → `lib/google.js` `finish()`
 - What a company key may do → `lib/sso.js` (one function per operation); a new operation → `lib/ssoRouter.js` `withKey()` + its `apis` row in a NEW migration
 - New required env → `requiredEnv` in `index.js` + README → Environment
@@ -51,6 +53,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - Workspace rule: every non-public API needs a group and a role besides Super Admin; Super Admin + CompanyAdmin get everything.
 - Admin routes act on install-wide rows (catalog, role mappings, accounts). Anyone but the Super Admin (multi-tenant) is held to the company in `AUTH_TENANT_HEADER` by `adminRouter.js` `reachOf()`: member + route held IN that company, checked in the handler (the gate's company comes from `x-verify-tenant`, which the caller sends). Users = members; roles given on `userTenantsMapping`; grants only for the company's own roles; catalog edits Super Admin only. A new admin route that writes MUST call `reachOf`/`installWideOnly`/`refuseOtherRolesGrants` (`test/companyAdminScope.test.js`).
 - Migration ledger is keyed by filename across all `XEPLR_AUTH_MIGRATIONS` dirs — app files must have distinct names. `${VAR}` in SQL is substituted from env.
+- Sign-up approval is checked BEFORE the catalog in `requestApiState` (a route with no row is open to everyone else). Never clear `access:*` to reset it: sessions' token keys start with `access:` too — `clearUserAccess(id)`.
 - `REDIS_PREFIX` is required and must not be the shared `xeplr:`; `boot()` refuses to start without Redis.
 - Access is cached in Redis (5 min user, 10 min rules): after changing mappings call `clearUserAccess()`/`clearAllAccess()`. `boot()` does it after running migrations (Redis outlives a restart).
 - `/auth/api/admin` role routes keep `requireSuperAdmin` as a second line even though `systemScopeGuard` covers them.
