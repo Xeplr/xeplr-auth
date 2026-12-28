@@ -230,6 +230,9 @@ async function boot() {
   // that quietly skips its second step.
   var signIn;
   try {
+    // AUTH_ROUTES (open | report | closed): a typo stops the start, named.
+    var routes = require('./lib/accessService').routesMode();
+    if (routes !== 'open') console.log('[xeplr-auth] AUTH_ROUTES=' + routes + ': a route with no catalog row or no role is ' + (routes === 'closed' ? 'refused' : 'let through and logged'));
     signIn = signInSteps.checkSettings();
   } catch (err) {
     console.error('\n[xeplr-auth] ' + err.message + '\n');
