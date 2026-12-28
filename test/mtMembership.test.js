@@ -60,9 +60,13 @@ test('"*" without its own grant is refused, even beside levels the user belongs 
   assert.deepEqual(await refusedTenant({ id: 'm', roles: [] }, { l1: 'c1', l2: '*' }, MEMBER), { level: 'l2', value: '*' });
 });
 
-test('"*" never stands alone: every level open, or the other left out, is refused', async function() {
+test('every level "*" (each with its grant) passes: only the rows shared with everyone are read', async function() {
   var all = Grants([['cl', 'l1', '*'], ['cl', 'l2', '*']]);
-  assert.deepEqual(await refusedTenant({ id: 'cl', roles: [] }, { l1: '*', l2: '*' }, all), { level: 'l1', value: '*' });
+  assert.equal(await refusedTenant({ id: 'cl', roles: [] }, { l1: '*', l2: '*' }, all), null);
+  assert.deepEqual(await refusedTenant({ id: 'cl', roles: [] }, { l1: '*', l2: '*' }, CLIENT), { level: 'l2', value: '*' }, 'still needs each grant');
+});
+
+test('"*" with the other level left out is refused: that is not every level', async function() {
   assert.deepEqual(await refusedTenant({ id: 'cl', roles: [] }, { l1: '*' }, CLIENT), { level: 'l1', value: '*' });
 });
 
