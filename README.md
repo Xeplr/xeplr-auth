@@ -142,6 +142,7 @@ Everything in `requiredEnv`, plus a connection. `requiredEnv` includes the sign-
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` | the session store |
 | `REDIS_PASSWORD` / `REDIS_DB` | none / `0` | read by `@xeplr/utils`' cache |
 | `UPLOAD_DIR` | `./uploads` | where avatar uploads are written |
+| `AUTH_ROUTES` | `open` | a route with no `apis` row, or a row no role is mapped to: `open` lets it through (as always), `report` lets it through and logs each once with what `closed` would refuse, `closed` refuses it — `403 NOT_IN_CATALOG` / `403 NOT_MAPPED`, for everyone, Super Admin too. Any other value stops the start, named — [details](#is-every-route-in-the-catalog) |
 | `AUTH_LOGIN_METHODS` | `password` | the ways in, comma-separated: `password`, `email_otp` (a code by email instead of a password), `phone_otp` (a code by text to a **verified** mobile number), `google` ([Sign in with Google](#signing-in-with-google)) — [details](#other-ways-in-a-code-and-the-second-step) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | **required when `AUTH_LOGIN_METHODS` has `google`**: the service refuses to start without them, naming the one missing. From the Google Cloud console (an OAuth client of type *Web application*) |
 | `AUTH_2FA` | `off` | the second step: `off`, `optional` (each person turns it on in their profile) or `required` (everyone; with nothing set up, an emailed code). `required` refuses to start when mail is known not to work |
@@ -681,12 +682,12 @@ app.use('/api', auth.accessMiddleware())       // API name = req.baseUrl + req.p
 
 | the API is | result |
 |---|---|
-| not in `apis` | open |
+| not in `apis` | open — refused `NOT_IN_CATALOG` with `AUTH_ROUTES=closed` |
 | `isPublic` | open |
-| in `apis` with no roles mapped | open |
+| in `apis` with no roles mapped | open — refused `NOT_MAPPED` with `AUTH_ROUTES=closed` |
 | mapped to roles | Bearer token required (signature and expiry — not the Redis session), then the user's [access state](#access-states) |
 
-Pass `apiNameResolver(req)` to name APIs differently. Because unregistered means open, register every route that must be guarded.
+Pass `apiNameResolver(req)` to name APIs differently. Unless `AUTH_ROUTES=closed`, unregistered means open: register every route that must be guarded.
 
 **`requireRole('Admin', 'Super Admin')`** checks the role names in the token, with no database lookup.
 
@@ -792,7 +793,12 @@ var gaps = check.findGaps({ routes, catalog, publicPaths: ['/public/'] });
 
 `buildCatalog` applies this package's migrations and then `dirs` to a throwaway database on that (already resolved) connection, reads the catalog and drops it. `loadCatalog(knex)` reads an existing auth database instead. `findGaps` skips `publicPaths` (the gate never asks about them) and `isPublic` rows; `superAdminOnly` leaves out system-scope rows, which are Super Admin's alone by design. `listRoutes(app, { mapPath })` takes a `mapPath` for a router that rewrites `req.url`. A router built before `recordRoutes()` is listed under `unknown` rather than skipped.
 
-**Planned for 2.0:** the gate refuses a route with no row (`NOT_IN_CATALOG`) or no role (`NOT_MAPPED`). It ships as a major version, once every app's test passes.
+**Closing the gaps: `AUTH_ROUTES`.** By default (`open`) a route with no row, or a row no role is mapped to, is let through. Switch an app over in two steps:
+
+1. `AUTH_ROUTES=report` — nothing changes for anyone, and each gap is logged once as it is used: `[xeplr-auth] AUTH_ROUTES=report: GET /x has no catalog row — closed would refuse it (NOT_IN_CATALOG)`. With the `catalogCheck` test above passing, the log stays empty.
+2. `AUTH_ROUTES=closed` — the gate refuses them: `403 NOT_IN_CATALOG` (no row) or `403 NOT_MAPPED` (a row, not public, no role), at `/verify`, in `accessGate()` and in `accessMiddleware()`, for Super Admin too. @xeplr/base-apis 3.3.4 passes both codes through as refusals (an older one reads them as a bad token).
+
+**Planned for 2.0:** `closed` becomes the default, once every app runs closed.
 
 **Which row a request is.** A catalog name is `METHOD path` or a bare path (every method), and a path may hold `:params`: `GET /widget-templates/:id` covers `GET /widget-templates/abc`. A last segment `*` covers one or more segments of any depth, for a route written as a pattern: `GET /factory/files/*` covers `GET /factory/files/a/b/c.png`. When several rows fit, more literal segments win, then a fixed length over `*`, then a row with a method over one without (`lib/apiMatch.js`). **Paths match the way Express routes them:** letter case is ignored, a trailing slash is optional and `//` counts as `/`, so `POST /Reports/Save/` is the row `POST /reports/save` (`:param` values are passed on untouched). A stricter match would let such a request reach the handler, which Express serves, while matching no row — and no row is `enabled`. The system-scope guard (`isSystemRequest`) compares the same way. In a `catalogCheck` test, give such a route its row's name with `listRoutes(app, { mapPath })`. The catalog names are cached under `access:api:catalog`, cleared with the other rules.
 
