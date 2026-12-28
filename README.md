@@ -841,6 +841,13 @@ auth.boot()
 
 `@xeplr/db`'s `mtMiddleware` trusts whatever tenant header it is given. `mtMembershipMiddleware` is what checks it: for each configured slot whose header is present, the caller needs an active membership row with that value, or gets `403 Not authorized for <slot> "<value>"`. An absent header is left alone. It does nothing when multi-tenancy is not enabled. **Super Admin passes whatever the headers say**: the role runs the whole install, so it goes into every company and workspace without a membership row.
 
+**`'*'` in a header opens that level** — "do not filter by it" (`@xeplr/db`, *An open level*): a client of many studios sends studio `'*'` and their own client id. Allowed only when **both** hold, else `403`:
+
+- the user has a membership row with **value `'*'` at that level** — opening a level is granted on purpose, never implied by belonging somewhere (a member of workspace `w1` must not read every workspace by sending `'*'`);
+- **another level is named with a real id** the user is a member of — `'*'` never stands alone (all levels `'*'`, or `'*'` with the other header left out, is refused).
+
+A `'*'` row's `roleId` counts like any other membership role, whenever the request opens that level.
+
 ### Roles held in a company or workspace
 
 A membership row's `roleId` is the role the user holds **there**. Whenever a request names that company or workspace, the roles that count are the user's own roles **plus** the roles on their own membership rows for the values it names. Outside it they don't apply. **Whoever creates a company is its CompanyAdmin this way** (Xeplr BI grants it when the company is made), while their own role stays what it was everywhere else: a self-registered Viewer is a Viewer on the platform and the admin of the one company they made.
