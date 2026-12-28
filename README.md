@@ -844,7 +844,7 @@ auth.boot()
 **`'*'` in a header opens that level** — "do not filter by it" (`@xeplr/db`, *An open level*): a client of many studios sends studio `'*'` and their own client id. Allowed only when **both** hold, else `403`:
 
 - the user has a membership row with **value `'*'` at that level** — opening a level is granted on purpose, never implied by belonging somewhere (a member of workspace `w1` must not read every workspace by sending `'*'`);
-- **another level is named with a real id** the user is a member of — `'*'` never stands alone (all levels `'*'`, or `'*'` with the other header left out, is refused).
+- **another level is named with a real id** the user is a member of — or **every** level is `'*'` (each with its grant): then `@xeplr/db` reads only the rows shared with everyone (screen designs, workflows). `'*'` with another header left out is refused.
 
 A `'*'` row's `roleId` counts like any other membership role, whenever the request opens that level.
 
