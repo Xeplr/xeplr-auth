@@ -61,6 +61,7 @@ App request → base-apis gate → `GET /auth/api/verify` → `authMiddleware` �
 - `attach()` uses `bind: false`; don't bind auth models globally in a host app.
 - `User.query()` hides `isActive = false` rows (BaseModel): to refuse a deactivated account as one, look it up with raw knex (`authService.anyUser()`).
 - Company SSO: the company is the KEY's (`readKey`), never the body's; linking an existing account needs it to be a member already (else a key takes over anyone by email). Auth cannot tell a workspace's company — `checkTenancy` is the app's.
+- Every way an account becomes activated grants the `AUTH_REGISTER_ROLES` roles: activation link, admin activate (`markActivated`), invite accept, a reset of a never-activated account, Google linking an unactivated one; `members.add` repairs an account in use with none. An invite's own roles are company/workspace roles and do not open `/me` before a company is picked (`AUTH_ROUTES=closed`). A new activation path must grant them too.
 - `users.emailProvenOn`: set by activation link, invite accept, reset, Google; cleared by a profile email change; NOT set by admin activate. An outside sign-in links to an existing account by email only when it is set. A new path that proves or changes an email must keep this.
 
 ## Test

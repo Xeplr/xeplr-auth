@@ -368,9 +368,51 @@ test('invited, the link never used, then a password reset: the account is activa
   assert.equal(r.status, 200);
   var login = await call('POST', '/auth/api/login', { email: 'stuck@signup.test', password: 'secret-stuck' });
   assert.equal(login.status, 200, JSON.stringify(login.body));
-  var u = await knex('users').where({ email: 'stuck@signup.test' }).first('isActivated', 'activationToken');
+  var u = await knex('users').where({ email: 'stuck@signup.test' }).first('id', 'isActivated', 'activationToken');
   assert.equal(u.isActivated, true);
   assert.equal(u.activationToken, null, 'the invite link is spent');
+  var roles = await knex('userRolesMapping').join('roles', 'roles.id', 'userRolesMapping.roleId').where('userRolesMapping.userId', u.id).pluck('roles.name');
+  assert.deepEqual(roles, ['Viewer'], 'the sign-up roles, as accepting the invite gives them');
+});
+
+// An invite's own roles are held in a company or workspace. Before one is
+// open — signing in, picking a company — the person has only their own roles,
+// and with AUTH_ROUTES=closed none means even /me is refused: they could
+// never get as far as picking the company they were added to.
+test('an invite accepted: the sign-up roles, so /me opens even with AUTH_ROUTES=closed', async function(t) {
+  if (skip) return t.skip(skip);
+  process.env.AUTH_INVITE_URL = 'http://app.test/auth/accept-invite';
+  var saved = process.env.AUTH_ROUTES;
+  t.after(function() { if (saved === undefined) delete process.env.AUTH_ROUTES; else process.env.AUTH_ROUTES = saved; });
+  var invited = await authService.invite({ email: 'added@signup.test', name: 'Added' });
+  assert.equal(await knex('userRolesMapping').where({ userId: invited.id }).first(), undefined, 'none until accepted');
+  var ok = await call('POST', '/auth/api/invite-accept', { token: tokenOf(lastLink()), password: 'secret-added' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  var roles = await knex('userRolesMapping').join('roles', 'roles.id', 'userRolesMapping.roleId').where('userRolesMapping.userId', invited.id).pluck('roles.name');
+  assert.deepEqual(roles, ['Viewer']);
+  process.env.AUTH_ROUTES = 'closed';
+  var login = await call('POST', '/auth/api/login', { email: 'added@signup.test', password: 'secret-added' });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  var me = await call('GET', '/auth/api/me', null, bearer(login.body.accessToken));
+  assert.equal(me.status, 200, JSON.stringify(me.body));
+  assert.equal(me.body.user.email, 'added@signup.test');
+});
+
+test('an invite accepted while AUTH_REGISTER_ROLES is unset: 503 naming it, and the invite stays unspent', async function(t) {
+  if (skip) return t.skip(skip);
+  process.env.AUTH_INVITE_URL = 'http://app.test/auth/accept-invite';
+  var invited = await authService.invite({ email: 'early@signup.test' });
+  var token = tokenOf(lastLink());
+  delete process.env.AUTH_REGISTER_ROLES;
+  t.after(function() { process.env.AUTH_REGISTER_ROLES = 'Viewer'; });
+  var r = await call('POST', '/auth/api/invite-accept', { token: token, password: 'secret-early' });
+  assert.equal(r.status, 503, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'REGISTER_ROLES_NOT_SET');
+  var u = await knex('users').where({ id: invited.id }).first('isActivated', 'pwd');
+  assert.equal(u.isActivated, false);
+  assert.equal(u.pwd, null, 'no password set: nothing half done');
+  process.env.AUTH_REGISTER_ROLES = 'Viewer';
+  assert.equal((await call('POST', '/auth/api/invite-accept', { token: token, password: 'secret-early' })).status, 200, 'the same link works once it is set');
 });
 
 test('already stuck — a reset gave a password, still not activated: an invite again still works', async function(t) {

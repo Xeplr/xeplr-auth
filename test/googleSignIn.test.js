@@ -288,6 +288,17 @@ test('signed up and never activated: Google proves the email, activates it, and 
   assert.equal(squatter.status, 401);
 });
 
+test('invited and never accepted: Google activates it with the sign-up role, as accepting the invite would', async function(t) {
+  if (skip) return t.skip(skip);
+  process.env.AUTH_INVITE_URL = process.env.AUTH_INVITE_URL || 'http://app.test/auth/accept-invite';
+  var inv = await require('../lib/authService').invite({ email: 'invited@ways.test', name: 'Invited' });
+  var r = await googleSignIn({ sub: 'g-invited', email: 'invited@ways.test', name: 'Invited' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.user.id, inv.id);
+  assert.equal((await userByEmail('invited@ways.test')).isActivated, true);
+  assert.deepEqual(await rolesOf(inv.id), ['Viewer'], 'without it they could not open the app to pick a company');
+});
+
 test('an email typed onto an account (never proven since) is not opened by Google', async function(t) {
   if (skip) return t.skip(skip);
   await registerAndActivate('typist@ways.test', 'pw-typist');

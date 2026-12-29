@@ -148,6 +148,26 @@ test('an activated account from elsewhere: added as it is, no mail, its password
   assert.deepEqual(rows.map(function(x) { return x.value; }).sort(), ['c1', 'c2']);
 });
 
+// Invited before accepting an invite gave the sign-up roles: an account in
+// use with no role of its own. Added again, it gets them — without one the
+// person cannot open the app to pick the company.
+test('an account in use with no role of its own: added, it gets the sign-up roles; unset, 503 and nothing added', async function(t) {
+  if (skip) return t.skip(skip);
+  await knex('users').insert({ id: 'unorole', email: 'unorole@x.y', normalizedEmail: 'unorole@x.y', isActive: true, isActivated: true, pwd: 'x' });
+  delete process.env.AUTH_REGISTER_ROLES;
+  var refused = await call(boss, 'POST', A + '/members', { email: 'unorole@x.y', roles: ['Editor'] });
+  assert.equal(refused.status, 503, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, 'REGISTER_ROLES_NOT_SET');
+  assert.equal((await rowsOf('unorole')).length, 0, 'nobody added');
+  process.env.AUTH_REGISTER_ROLES = 'Viewer';
+  t.after(function() { delete process.env.AUTH_REGISTER_ROLES; });
+  var r = await call(boss, 'POST', A + '/members', { email: 'unorole@x.y', roles: ['Editor'] });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual(await knex('userRolesMapping').where({ userId: 'unorole' }).pluck('roleId'), [role.Viewer]);
+  var bob = await knex('userRolesMapping').where({ userId: 'ubob' }).pluck('roleId');
+  assert.deepEqual(bob, [role.Viewer], 'one who has a role of their own is left as they are');
+});
+
 test('refused: a bad email, a deactivated account, a system role, another company\'s role', async function(t) {
   if (skip) return t.skip(skip);
   var bad = await call(boss, 'POST', A + '/members', { email: 'nope' });
