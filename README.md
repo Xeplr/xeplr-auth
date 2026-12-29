@@ -269,6 +269,7 @@ Auth's own migrations:
 | `0020_company_sso` | [Company SSO](#company-sso): `ssoKeys` (hashed, per company), `ssoCalls` (the record), the `sso/*` routes (public: the key is checked in the handler) and the `sso:manage` admin routes, mapped to every role that can activate a person by hand plus Super Admin and Admin |
 | `0021_members_routes` | the `members` admin routes (add a person to the company and its workspaces, see where they belong, take them out), mapped to Super Admin and Admin; an app maps its own admin role |
 | `0022_signup_approval` | sign-up approval: `users.approvalState` (`pending` \| `approved` \| `declined`; NULL = never asked, i.e. in — every account from before), `approvalRequestedOn`, `approvalDecidedOn`, `approvalDecidedBy`, `approvalNote`; the three `access-requests` admin routes, system scope and locked |
+| `0023_sso_companies` | company SSO switched on per company by the Super Admin, and linked to its own code: `ssoCompanies` (`companyId`, `enabled`, `provider`); companies that already had a live key are switched on; routes `DELETE /sso/users/:externalId`, `GET /sso/roles`, `/sso/own/*` (public, key checked in the handler) and `GET\|PUT /admin/sso/companies[/:companyId]` (`sso:switch`, system scope, Super Admin) |
 | `0016_catalog_complete` | rows for the `menu-items` routes (shipped without one; system scope, Super Admin), and Super Admin mapped to every system row — 0010's had no mapping at all, which meant open to anyone signed in |
 
 ## The first account
@@ -359,7 +360,7 @@ Off unless turned on: with none of the settings below, signing in is email and p
 
 ## Company SSO
 
-A company's own system — its HR system, its intranet — manages that company's people over an API, server to server, with a **key that belongs to the company** (`lib/sso.js`, routes `lib/ssoRouter.js`). No setting turns it on: a company has it once its admin makes a key.
+A company's own system — its HR system, its intranet — manages that company's people over an API, server to server, with a **key that belongs to the company** (`lib/sso.js`, routes `lib/ssoRouter.js`). **The Super Admin switches it on, per company** (`PUT /admin/sso/companies/:companyId { enabled, provider }`); until then no key can be made for the company (`409 SSO_OFF`). Switched off later, every call with its keys is refused (`403 SSO_OFF`, recorded), a ticket already made no longer signs in, and its people fall back to email + forgot password.
 
 **The key is the company.** Every call is held to the key's company (`mtId1`); nothing in a request can name another — an `mtId1` or `companyId` in the body is dropped. One company's key cannot see, change or sign in another company's people.
 
@@ -374,6 +375,11 @@ A company's own system — its HR system, its intranet — manages that company'
 | 7e | `POST /sso/users/:externalId/roles` | `{ role, mtId2?…mtId4? }` → in the deepest workspace named, else the company |
 | 7f | `DELETE /sso/users/:externalId/roles/:role` | `?mtId2=…` the same way; the membership stays, with no role, when it was the only one there; `404 ROLE_NOT_HELD` |
 | 7g | `POST /sso/users/:externalId/sign-out` | ends every session the person has |
+| 7h | `DELETE /sso/users/:externalId` | takes the person out of the company: every membership here (company and workspaces) and every session ends → `{ removed, deactivated }`. An account this company made, now in no company, is deactivated; registering them again brings the same account back. An account that is also someone else's stays. |
+| 7i | `GET /sso/roles` | `{ roles: [{ name, companyOnly }] }` — the roles this company can give: its own and generic ones, never a system role |
+| — | `GET\|POST\|PUT\|DELETE /sso/own/<path>` | the company's own calls, added by its code (below). The key says which company, so which code; another company's key gets `404`. |
+
+`POST /sso/sign-in` may also name a workspace to open (`mtId2`–`mtId4`): the ticket carries it, and `POST /sso/redeem` answers `{ …tokens, company, landing: { mtId2: … } }` so the UI opens there.
 
 **One person, one account — never someone else's.** A registration with the email or verified number of an account **already in the company** links that account. An account that is **not** a member is refused (`409 ACCOUNT_ELSEWHERE`): otherwise a company's key could take over anyone on the install by naming their email. Invite them to the company first. The company's word on an email does not prove it here (`emailProvenOn` stays empty), so Google sign-in to that account waits until the person proves it (a reset link).
 
@@ -398,6 +404,22 @@ require('@xeplr/auth').sso.forCompany('<companyId>', {
 });
 ```
 
+**Code by name (providers) — the way to write it.** A company's id is made on each server, so the same client has a different one on dev and on production: code tied to the id matches on one server and silently nothing on the next. Register the code under a name instead, and the Super Admin links each company to its name:
+
+```js
+require('@xeplr/auth').sso.provider('acme', {
+  mapRequest, mapUser, beforeRegister, afterSignIn,            // as above
+  register: async (answer, body, ctx) => answer,               // after the common step of the same name:
+  // getUser, giveRole, takeRole, signOut, signIn, remove, roles   (answer, body, ctx) → a new answer, or nothing
+  authenticate: async (body, ctx) => login,                    // ask the company's own server who this is;
+                                                               // falsy → 401 NOT_CONFIRMED, no ticket
+  routes: [{ method: 'post', path: '/subscribe',               // its own calls, at /auth/api/sso/own/subscribe
+             run: async (ctx, body, req) => ctx.sso.giveRole(body.userId, { role: 'Viewer', mtId2: body.workspace }) }]
+});
+```
+
+Each call: key → company → its provider → the common step → the provider's function of the same name. `ctx` is `{ companyId, keyId, provider, sso }`, and `ctx.sso` holds the common steps for **that company alone** (`register`, `getUser`, `giveRole`, `takeRole`, `signOut`, `signIn`, `remove`, `roles`), so its own calls are built on them and can never reach another company. Registering a provider attaches it to nobody; the Super Admin's link does. A company linked to a name not loaded on this server is refused (`503 PROVIDER_NOT_LOADED`) rather than run without its code. `GET /admin/sso/companies` lists every company's switch, its provider, whether that is loaded, its live keys, and the names loaded.
+
 It runs after the key is checked and can never change the company: `mtId1` is set again after `mapRequest`. A throw refuses the call with its message (`400 REFUSED_BY_COMPANY`, or the `status`/`code` it carries). An unknown hook name is refused when registered.
 
 **Signing in** with the ticket is a first step like any other: a second step is asked exactly as after a password. The ticket lives 60 seconds and is used once. Only a member of the company, active and activated, gets one.
@@ -406,7 +428,7 @@ It runs after the key is checked and can never change the company: `mtId1` is se
 
 **Who manages keys** (migration `0020`, group `sso:manage`): every role that can already activate a person by hand — auth's Admin and an app's company admin role (BI's CompanyAdmin) — plus Super Admin and Admin by name. A company's admin acts only in their own company (`reachOf`); the Super Admin in the company the request names. The `sso/*` routes are public in the catalog: they take no person's token, and the key is checked in the handler.
 
-**Not built yet:** the UI — the admin screen for keys and calls, and the `/auth/sso` page that redeems the ticket — comes with `@xeplr/ui-account`. Until then a company's system can be set up and tested with the API alone.
+**The screens** — the Super Admin's switch, the company admin's keys and calls, and the `/auth/sso` page that redeems the ticket — are `@xeplr/ui-account`'s. Until then a company's system can be set up and tested with the API alone.
 
 ## Sign-up approval (a waitlist)
 

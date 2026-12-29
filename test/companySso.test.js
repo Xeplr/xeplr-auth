@@ -133,6 +133,29 @@ test('who manages keys: Super Admin, Admin, and a company admin role that can ac
   assert.deepEqual(mapped.sort(), ['Admin', 'CompanyAdmin', 'Super Admin']);
 });
 
+function asSuperAdmin() { return { authorization: 'Bearer ' + token.usa }; }
+
+test('SSO is the Super Admin\'s to switch on, per company: off, no key can be made; a company admin cannot switch it', async function(t) {
+  if (skip) return t.skip(skip);
+  var off = await call('POST', '/auth/api/admin/sso/keys', { name: 'Too early' }, asAdmin('ucadmin', 'c1'));
+  assert.equal(off.status, 409);
+  assert.equal(off.body.code, 'SSO_OFF');
+  var self = await call('PUT', '/auth/api/admin/sso/companies/c1', { enabled: true }, asAdmin('ucadmin', 'c1'));
+  assert.equal(self.status, 403, 'a company admin cannot switch their own company on');
+  var unknown = await call('PUT', '/auth/api/admin/sso/companies/c1', { enabled: true, provider: 'nobody' }, asSuperAdmin());
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.body.code, 'PROVIDER_UNKNOWN');
+  for (var c of ['c1', 'c2']) {
+    var on = await call('PUT', '/auth/api/admin/sso/companies/' + c, { enabled: true }, asSuperAdmin());
+    assert.equal(on.status, 200, JSON.stringify(on.body));
+    assert.deepEqual(on.body, { companyId: c, enabled: true, provider: null });
+  }
+  var list = await call('GET', '/auth/api/admin/sso/companies', null, asSuperAdmin());
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.body.companies.map(function(x) { return x.companyId + ':' + x.enabled; }), ['c1:true', 'c2:true']);
+  assert.equal((await call('GET', '/auth/api/admin/sso/companies', null, asAdmin('ucadmin', 'c1'))).status, 403);
+});
+
 test('a company admin makes keys for their company: shown once, two live at most, revoked for good', async function(t) {
   if (skip) return t.skip(skip);
   var made = await call('POST', '/auth/api/admin/sso/keys', { name: 'HR system' }, asAdmin('ucadmin', 'c1'));
@@ -400,4 +423,192 @@ test('every call with a key is recorded; the company admin sees their company\'s
   assert.ok(theirs.body.calls.length > 0);
   assert.ok(theirs.body.calls.every(function(c) { return c2Keys.indexOf(c.keyId) !== -1; }), 'c2 sees only the calls made with c2\'s keys');
   assert.ok(calls.body.calls.every(function(c) { return c2Keys.indexOf(c.keyId) === -1; }), 'and c1 none of them');
+});
+
+// ── A company's own code, by name (providers) ───────────────────────────
+
+test('a provider runs for the company linked to it, after each common step, and only there', async function(t) {
+  if (skip) return t.skip(skip);
+  var seen = [];
+  sso.provider('acme', {
+    register: function(answer, body, ctx) { seen.push('register:' + ctx.companyId); return Object.assign({}, answer, { welcome: 'Hello ' + body.externalId }); },
+    roles: function(answer) { return { roles: answer.roles.filter(function(r) { return r.name !== 'Viewer'; }) }; }
+  });
+  try {
+    var linked = await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: 'acme' }, asSuperAdmin());
+    assert.equal(linked.status, 200, JSON.stringify(linked.body));
+    assert.deepEqual(linked.body, { companyId: 'c1', enabled: true, provider: 'acme' });
+    var r = await call('POST', '/auth/api/sso/users', { externalId: 'HR-200' }, asKey('c1'));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.welcome, 'Hello HR-200', 'the common step ran, then the provider\'s, with its answer');
+    var roles = await call('GET', '/auth/api/sso/roles', null, asKey('c1'));
+    assert.equal(roles.status, 200);
+    assert.ok(roles.body.roles.some(function(x) { return x.name === 'C1 Analyst' && x.companyOnly; }));
+    assert.ok(!roles.body.roles.some(function(x) { return x.name === 'Viewer'; }), 'the provider\'s roles() changed the answer');
+    var c2 = await call('POST', '/auth/api/sso/users', { externalId: 'HR-201' }, asKey('c2'));
+    assert.equal(c2.status, 201);
+    assert.equal(c2.body.welcome, undefined, 'c2 is not linked to it');
+    assert.deepEqual(seen, ['register:c1']);
+  } finally {
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: null }, asSuperAdmin());
+    sso.forget('acme');
+  }
+});
+
+test('the roles a company can give: its own and generic ones, never a system role nor another company\'s', async function(t) {
+  if (skip) return t.skip(skip);
+  var r = await call('GET', '/auth/api/sso/roles', null, asKey('c1'));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  var names = r.body.roles.map(function(x) { return x.name; });
+  assert.ok(names.indexOf('C1 Analyst') !== -1);
+  assert.ok(names.indexOf('Viewer') !== -1);
+  assert.equal(names.indexOf('C2 Only'), -1);
+  assert.equal(names.indexOf('Super Admin'), -1);
+});
+
+test('a provider\'s own calls, at /sso/own/…: reached with the key of its company only, held to that company', async function(t) {
+  if (skip) return t.skip(skip);
+  sso.provider('acme', {
+    routes: [
+      { method: 'post', path: '/subscribe', run: async function(ctx, body) {
+        // Its own call, built on the common steps for its company alone.
+        return ctx.sso.giveRole(body.userId, { role: 'Viewer', mtId2: body.workspace });
+      } },
+      { method: 'get', path: '/who', run: function(ctx) { return { companyId: ctx.companyId, provider: ctx.provider }; } }
+    ]
+  });
+  try {
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: 'acme' }, asSuperAdmin());
+    var sub = await call('POST', '/auth/api/sso/own/subscribe', { userId: 'HR-001', workspace: 'w-acme' }, asKey('c1'));
+    assert.equal(sub.status, 200, JSON.stringify(sub.body));
+    assert.deepEqual(sub.body, { given: 'Viewer', at: 'mtId2', value: 'w-acme' });
+    var rows = await membershipsOf((await knex('userLogins').where({ provider: 'sso:c1', subject: 'HR-001' }).first()).userId);
+    assert.ok(rows.some(function(m) { return m.level === 'l2' && m.value === 'w-acme' && m.mtId1 === 'c1'; }));
+    var who = await call('GET', '/auth/api/sso/own/WHO/', null, asKey('c1'));
+    assert.deepEqual(who.body, { companyId: 'c1', provider: 'acme' }, 'any case, trailing slash, as Express routes');
+    var none = await call('POST', '/auth/api/sso/own/nothing', {}, asKey('c1'));
+    assert.equal(none.status, 404);
+    var other = await call('POST', '/auth/api/sso/own/subscribe', { userId: 'HR-001', workspace: 'w-x' }, asKey('c2'));
+    assert.equal(other.status, 404, 'c2 is not linked to acme: its routes do not exist for c2');
+    var noKey = await call('GET', '/auth/api/sso/own/who');
+    assert.equal(noKey.status, 401);
+  } finally {
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: null }, asSuperAdmin());
+    sso.forget('acme');
+  }
+});
+
+test('the company\'s server confirms who is signing in (authenticate), or nobody gets a ticket', async function(t) {
+  if (skip) return t.skip(skip);
+  // The company's own token check, played by a real server of theirs.
+  var theirs = http.createServer(function(req, res) {
+    var body = '';
+    req.on('data', function(d) { body += d; });
+    req.on('end', function() {
+      var token = JSON.parse(body || '{}').token;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(token === 'good-token' ? { message: 'success', email: 'ann@acme.test' } : { message: 'denied' }));
+    });
+  });
+  await new Promise(function(r) { theirs.listen(0, '127.0.0.1', r); });
+  var url = 'http://127.0.0.1:' + theirs.address().port + '/check';
+  sso.provider('acme', {
+    authenticate: async function(body) {
+      var res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: body.token }) });
+      var json = await res.json();
+      return json.message === 'success' ? json.email : null;
+    }
+  });
+  try {
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: 'acme' }, asSuperAdmin());
+    var good = await call('POST', '/auth/api/sso/sign-in', { token: 'good-token' }, asKey('c1'));
+    assert.equal(good.status, 200, JSON.stringify(good.body));
+    var tokens = await call('POST', '/auth/api/sso/redeem', { ticket: good.body.ticket });
+    var me = await call('GET', '/auth/api/me', null, { authorization: 'Bearer ' + tokens.body.accessToken });
+    assert.equal(me.body.user.email, 'ann@acme.test', 'signed in as the person their server named');
+    var bad = await call('POST', '/auth/api/sso/sign-in', { token: 'forged', login: 'ann@acme.test' }, asKey('c1'));
+    assert.equal(bad.status, 401);
+    assert.equal(bad.body.code, 'NOT_CONFIRMED', 'a login in the call is not enough while their server says no');
+  } finally {
+    theirs.close();
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: null }, asSuperAdmin());
+    sso.forget('acme');
+  }
+});
+
+test('a company linked to code that is not loaded here is refused, not run without it', async function(t) {
+  if (skip) return t.skip(skip);
+  sso.provider('acme', {});
+  await call('PUT', '/auth/api/admin/sso/companies/c1', { provider: 'acme' }, asSuperAdmin());
+  sso.forget('acme');
+  try {
+    var r = await call('GET', '/auth/api/sso/roles', null, asKey('c1'));
+    assert.equal(r.status, 503);
+    assert.equal(r.body.code, 'PROVIDER_NOT_LOADED');
+    var list = await call('GET', '/auth/api/admin/sso/companies', null, asSuperAdmin());
+    assert.equal(list.body.companies.filter(function(x) { return x.companyId === 'c1'; })[0].providerLoaded, false);
+  } finally {
+    await knex('ssoCompanies').where({ companyId: 'c1' }).update({ provider: null });
+  }
+  assert.throws(function() { sso.provider('Bad Name', {}); }, /lower-case/);
+  assert.throws(function() { sso.provider('acme', { regsiter: function() {} }); }, /unknown hook "regsiter"/);
+  assert.throws(function() { sso.provider('acme', { routes: [{ method: 'patch', path: '/x', run: function() {} }] }); }, /needs a method/);
+});
+
+test('sign-in can open a workspace: the ticket carries it, redeem answers it', async function(t) {
+  if (skip) return t.skip(skip);
+  var s = await call('POST', '/auth/api/sso/sign-in', { login: 'HR-001', mtId2: 'w1' }, asKey('c1'));
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  var tokens = await call('POST', '/auth/api/sso/redeem', { ticket: s.body.ticket });
+  assert.equal(tokens.status, 200);
+  assert.equal(tokens.body.company, 'c1');
+  assert.deepEqual(tokens.body.landing, { mtId2: 'w1' });
+});
+
+test('remove: out of the company and signed out; an account the company made is deactivated, and comes back on register', async function(t) {
+  if (skip) return t.skip(skip);
+  var made = await call('POST', '/auth/api/sso/users', { externalId: 'HR-300', email: 'leaver@acme.test' }, asKey('c1'));
+  assert.equal(made.status, 201);
+  var ticket = (await call('POST', '/auth/api/sso/sign-in', { login: 'HR-300' }, asKey('c1'))).body.ticket;
+  var tokens = (await call('POST', '/auth/api/sso/redeem', { ticket: ticket })).body;
+  var gone = await call('DELETE', '/auth/api/sso/users/HR-300', null, asKey('c1'));
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  assert.equal(gone.body.deactivated, true);
+  assert.equal((await membershipsOf(made.body.user.id)).length, 0);
+  assert.equal((await knex('users').where({ id: made.body.user.id }).first()).isActive, false);
+  assert.equal((await call('POST', '/auth/api/refresh', { refreshToken: tokens.refreshToken })).status, 401, 'signed out');
+  assert.equal((await call('POST', '/auth/api/sso/sign-in', { login: 'HR-300' }, asKey('c1'))).status, 404);
+  var back = await call('POST', '/auth/api/sso/users', { externalId: 'HR-300' }, asKey('c1'));
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal(back.body.user.id, made.body.user.id, 'the same account');
+  assert.equal(back.body.user.isActive, true);
+
+  // A person who was in the company before SSO keeps their account.
+  var kept = await call('DELETE', '/auth/api/sso/users/HR-002', null, asKey('c1'));
+  assert.equal(kept.status, 200);
+  assert.equal(kept.body.deactivated, false);
+  assert.equal((await knex('users').where({ id: 'umember' }).first()).isActive, true);
+  assert.equal((await call('DELETE', '/auth/api/sso/users/HR-300', null, asKey('c2'))).status, 404, 'another company\'s key cannot remove them');
+});
+
+test('switched off: every call with its keys is refused, and a ticket already made no longer signs in', async function(t) {
+  if (skip) return t.skip(skip);
+  var ticket = (await call('POST', '/auth/api/sso/sign-in', { login: 'HR-001' }, asKey('c1'))).body.ticket;
+  var off = await call('PUT', '/auth/api/admin/sso/companies/c1', { enabled: false }, asSuperAdmin());
+  assert.equal(off.status, 200);
+  try {
+    var r = await call('GET', '/auth/api/sso/users/HR-001', null, asKey('c1'));
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'SSO_OFF');
+    var redeem = await call('POST', '/auth/api/sso/redeem', { ticket: ticket });
+    assert.equal(redeem.status, 403);
+    assert.equal(redeem.body.code, 'SSO_OFF');
+    var keys = await call('GET', '/auth/api/admin/sso/keys', null, asAdmin('ucadmin', 'c1'));
+    assert.equal(keys.body.enabled, false, 'the key screen can say so');
+    var recorded = await knex('ssoCalls').where({ companyId: 'c1', code: 'SSO_OFF' }).first();
+    assert.ok(recorded, 'the refusal is recorded');
+    assert.equal((await call('GET', '/auth/api/sso/users/HR-201', null, asKey('c2'))).status, 200, 'c2 is not touched');
+  } finally {
+    await call('PUT', '/auth/api/admin/sso/companies/c1', { enabled: true }, asSuperAdmin());
+  }
 });
