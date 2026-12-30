@@ -547,6 +547,15 @@ await fetch(api + '/reports/r1/export', { method: 'POST', headers: {
 - **The catalog itself** (`POST /master/apis|pages|elements|menus`, and their deletes): Super Admin only, `403 INSTALL_WIDE`.
 - **A single-tenant app** (`AUTH_TENANT_HEADER=none`) keeps the install as its admin's reach: there is one company.
 
+**A workspace's admin acts in their workspace only** (1.17). An app may give an admin role inside ONE workspace (BI's `WorkspaceAdmin`, held on `userTenantsMapping` at `l2`). The people routes — `GET /users` and `/members` — then reach that workspace, and nothing more (`peopleReach` in `lib/adminRouter.js`):
+
+- **Which workspace:** the one the request names (`x-verify-tenant` `l2`, else the app's workspace header). They must hold an active membership there, stamped with this company (`mtId1`). The app's `sso.checkTenancy(fn)` must say the workspace is the company's: without that check registered, none counts. They must also hold the route there. Otherwise `403 DISABLED`.
+- **`GET /users`:** that workspace's members, with the roles held there (`heldIn: 'workspace'`).
+- **`POST /members`:** to that workspace only — `workspaces: [{ mtId2: <theirs>, roles }]`. No company-wide `roles`, no deeper levels, never the company's admin role (`CompanyAdmin`) or Super Admin: `403 WORKSPACE_ONLY`. The person's company membership is made bare, as being in one of its workspaces needs.
+- **`GET /members/:userId`:** that workspace's rows only; not a member there `404`.
+- **`DELETE /members/:userId`:** `?mtId2=<theirs>` only: never out of the company or another workspace (`403 WORKSPACE_ONLY`).
+- **Everything company-wide stays the company's admin's:** `user-role`, activating an account, the two-step reset, what a role reaches. These keep `reachOf`, where a role held in a workspace does not count.
+
 | route | |
 |---|---|
 | `GET /users` | users with their roles, `isActivated`, `twoFactorMethod`, `hasAuthenticator`, and `invitePending` (invited, no password set yet — they activate by accepting the invite). A company's admin: its members only, roles marked `heldIn` |
